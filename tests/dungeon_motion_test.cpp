@@ -376,6 +376,9 @@ int main()
         Fixture f;
         Check(f.Move(f.Goal(), true), "a route seeds real LastMovement tracking state");
         f.action.state.lastFlee = 987;
+        f.action.state.ride.riddenMs = 1500;
+        f.action.state.rideTotalMs = 2500;
+        f.action.state.lastRideEntry = 42;
         f.action.state.dungeonHazards.push_back({f.Goal(8), 2.0f});
         LastMovement copied(f.action.state);
         Check(copied.dungeonGoal == f.action.state.dungeonGoal &&
@@ -384,6 +387,8 @@ int main()
             copied.dungeonPurpose == f.action.state.dungeonPurpose && copied.dungeonWalking &&
             copied.dungeonHazards == f.action.state.dungeonHazards && copied.lastFlee == 987,
             "copying production LastMovement retains the complete dungeon-route identity");
+        Check(copied.ride.riddenMs == 1500 && copied.rideTotalMs == 2500 && copied.lastRideEntry == 42,
+            "copying production LastMovement retains ride timing and the last transport");
         copied.clear();
         Check(!copied.dungeonGoal && copied.dungeonSplineId == 0 && copied.dungeonRepathTime == 0 &&
             copied.dungeonPurpose == 0 && !copied.dungeonWalking && copied.dungeonHazards.empty(),

@@ -265,6 +265,7 @@ namespace ai
         static bool IsAttackable(Unit*, Player*);
         static bool CanPerceive(Unit*, Player*);
         static bool CanPerceive(Unit*, Unit*, const WorldObject*);
+        static bool IsHiddenFrom(Unit*, Player*);
         static bool IsValid(Unit*, Player*, bool = false);
     };
     struct CanFreeMoveValue
@@ -488,6 +489,8 @@ int main()
             "fixture reproduces the core's historical attacker-link visibility shortcut");
         Check(!PossibleTargetsValue::CanPerceive(&f.enemy, &f.bot),
             "an old autoattack link cannot reveal stealth beyond the core-computed detection distance");
+        Check(PossibleTargetsValue::IsHiddenFrom(&f.enemy, &f.bot),
+            "the upstream stealth diagnostic also rejects the stale attacker link");
         f.enemy.distance = 5; f.bot.camera.body.front = false;
         Check(!PossibleTargetsValue::CanPerceive(&f.enemy, &f.bot),
             "historical combat cannot reveal a stealthed opponent behind the actual camera viewpoint");

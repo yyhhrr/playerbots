@@ -126,6 +126,11 @@ bool PossibleTargetsValue::CanPerceive(Unit* target, Unit* observer, const World
     return target->IsWithinLOS(x, y, z);
 }
 
+bool PossibleTargetsValue::IsHiddenFrom(Unit* target, Player* player)
+{
+    return target && target->GetVisibility() != VISIBILITY_ON && !CanPerceive(target, player);
+}
+
 bool PossibleTargetsValue::IsValid(Unit* target, Player* player, bool ignoreLos)
 {
     // If the target is available

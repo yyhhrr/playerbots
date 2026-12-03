@@ -3,6 +3,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
+#include <functional>
 #include <iostream>
 #include <list>
 #include <map>
@@ -67,11 +68,13 @@ struct Loot
 {
     uint32 gold = 0;
     uint8 type = LOOT_CORPSE;
+    std::vector<ObjectGuid> owners{ObjectGuid(1)};
     std::map<uint8, LootItem> items;
     LootItem* GetLootItemInSlot(uint8 slot)
     { auto it = items.find(slot); return it == items.end() ? nullptr : &it->second; }
     uint32 GetGoldAmount() const { return gold; }
     uint8 GetLootType() const { return type; }
+    const auto& GetOwnerSet() const { return owners; }
 };
 struct WorldPacket
 {
@@ -91,9 +94,9 @@ struct Session
 {
     Player* owner = nullptr;
     Loot* loot = nullptr;
-    bool acceptItems = true, acceptMoney = true;
+    bool acceptItems = true, acceptMoney = true, closeOnMoney = false;
     unsigned releases = 0, stores = 0, moneyCalls = 0;
-    void HandleLootReleaseOpcode(WorldPacket&) { ++releases; }
+    void HandleLootReleaseOpcode(WorldPacket&);
     void HandleLootMoneyOpcode(WorldPacket&);
     void HandleAutostoreLootItemOpcode(WorldPacket&);
 };
@@ -103,9 +106,13 @@ struct Player : WorldObject
     Session session;
     ObjectGuid lootGuid;
     uint64 money = 0;
+    uint32 instanceId = 1;
     std::map<uint32, uint32> inventory;
     Player() { session.owner = this; }
     uint32 GetMapId() const { return 1; }
+    uint32 GetInstanceId() const { return instanceId; }
+    bool IsInWorld() const { return true; }
+    PlayerbotAI* GetPlayerbotAI() const { return ai; }
     ObjectGuid GetObjectGuid() const { return guid; }
     ObjectGuid GetLootGuid() const { return lootGuid; }
     void SetLootGuid(ObjectGuid id) { lootGuid = id; }
@@ -117,10 +124,26 @@ struct Player : WorldObject
     { return std::sqrt((x-other->x)*(x-other->x)+(y-other->y)*(y-other->y)+(z-other->z)*(z-other->z)); }
     bool IsWithinDistInMap(WorldObject* other, float distance) const { return GetDistance(other) <= distance; }
 };
+void Session::HandleLootReleaseOpcode(WorldPacket& packet)
+{
+    ObjectGuid guid;
+    packet >> guid;
+    if (owner->GetLootGuid() == guid)
+        owner->SetLootGuid({});
+    ++releases;
+}
 void Session::HandleLootMoneyOpcode(WorldPacket&)
 {
     ++moneyCalls;
-    if (loot && acceptMoney) { owner->money += loot->gold; loot->gold = 0; }
+    if (!loot || !owner->GetLootGuid() || !acceptMoney)
+        return;
+    owner->money += loot->gold / loot->owners.size();
+    loot->gold = 0;
+    if (closeOnMoney)
+    {
+        owner->SetLootGuid({});
+        loot = nullptr;
+    }
 }
 void Session::HandleAutostoreLootItemOpcode(WorldPacket& packet)
 {
@@ -190,6 +213,7 @@ struct Context
     template<class T, class Q> Value<T>* GetValue(const std::string& name, const Q& qualifier)
     { std::ostringstream out; out << qualifier; return GetValue<T>(name+"::"+out.str()); }
 };
+using AiObjectContext = Context;
 struct ChatHelper
 {
     static std::string formatWorldobject(WorldObject*) { return "corpse"; }
@@ -201,6 +225,7 @@ struct PlayerbotAI
     Player* master = nullptr;
     Context context;
     ChatHelper chat;
+    std::vector<std::function<void(Player*)>> worldCallbacks;
     std::map<ObjectGuid, WorldObject*> objects;
     unsigned respawns = 0;
     bool freeMoveAllowed = true;
@@ -212,6 +237,14 @@ struct PlayerbotAI
     WorldObject* GetWorldObject(ObjectGuid id) const
     { auto it = objects.find(id); return it == objects.end() ? nullptr : it->second; }
     Player* GetMaster() const { return master; }
+    AiObjectContext* GetAiObjectContext() { return &context; }
+    void RunInWorldThread(std::function<void(Player*)> callback) { worldCallbacks.push_back(std::move(callback)); }
+    void RunWorldCallbacks()
+    {
+        auto callbacks = std::move(worldCallbacks);
+        for (const auto& callback : callbacks)
+            callback(bot);
+    }
     void TellPlayerNoFacing(Player*, const std::string&, PlayerbotSecurityLevel = PlayerbotSecurityLevel::PLAYERBOT_SECURITY_ALLOW_ALL, bool = true) {}
     void TellPlayerNoFacing(Player*, std::ostringstream&, PlayerbotSecurityLevel = PlayerbotSecurityLevel::PLAYERBOT_SECURITY_ALLOW_ALL, bool = true) {}
     void PlayEmote(uint32) {}
@@ -516,6 +549,62 @@ int main()
         Check(store.Execute(f.event) && f.bot.money==0 && f.stack.failures==1, "silent native money rejection does not count as looting");
         Fixture g;g.PreparePacket(0,{});g.bot.session.loot=nullptr;StoreLootAction missing(&g.ai);
         Check(!missing.Execute(g.event) && g.stack.failures==1, "missing native loot state abandons the pending attempt");
+    }
+    {
+        Fixture f;
+        f.PreparePacket(8, {});
+        f.loot.owners.push_back(2);
+        StoreLootAction store(&f.ai);
+        Check(store.Execute(f.event) && f.ai.worldCallbacks.size() == 1 && f.bot.session.moneyCalls == 0 &&
+            f.bot.session.releases == 0 && f.stack.completed == 0 && f.stack.failures == 0,
+            "shared gold leaves both the loot window and the attempt open until the world callback");
+        f.ai.RunWorldCallbacks();
+        Check(f.bot.money == 4 && f.bot.session.releases == 1 && f.stack.completed == 1 && f.stack.failures == 0,
+            "the world callback awards shared gold before releasing and completing the attempt");
+    }
+    for (bool receivedItem : {false, true})
+    {
+        Fixture f;
+        std::vector<std::pair<uint8, LootItem>> items;
+        if (receivedItem)
+            items.emplace_back(0, LootItem{1, 1});
+        f.PreparePacket(8, items);
+        f.loot.owners.push_back(2);
+        f.bot.session.acceptMoney = false;
+        StoreLootAction store(&f.ai);
+        Check(store.Execute(f.event) && f.bot.GetItemCount(1) == uint32(receivedItem),
+            "eligible items are collected on the map thread before deferred gold");
+        f.ai.RunWorldCallbacks();
+        Check(f.bot.money == 0 && f.bot.session.releases == 1 && f.stack.completed == unsigned(receivedItem) &&
+            f.stack.failures == unsigned(!receivedItem), "shared gold rejection defers only a loot attempt with no item gain");
+    }
+    for (bool changedInstance : {false, true})
+    {
+        Fixture f;
+        f.PreparePacket(8, {});
+        f.loot.owners.push_back(2);
+        StoreLootAction store(&f.ai);
+        Check(store.Execute(f.event), "a shared loot response can be deferred to the world thread");
+        if (changedInstance)
+            ++f.bot.instanceId;
+        else
+        {
+            f.bot.lootGuid = 20;
+            f.stack.active = f.stack.pending = 20;
+        }
+        f.ai.RunWorldCallbacks();
+        const ObjectGuid expected = changedInstance ? f.corpse.guid : ObjectGuid(20);
+        Check(f.bot.session.moneyCalls == 0 && f.bot.session.releases == 0 && f.bot.GetLootGuid() == expected &&
+            f.stack.active == expected, "deferred shared loot cannot collect or close a different target or instance");
+    }
+    {
+        Fixture f;
+        f.PreparePacket(5, {{0, LootItem{1, 1}}});
+        f.bot.session.closeOnMoney = true;
+        StoreLootAction store(&f.ai);
+        Check(store.Execute(f.event) && f.bot.money == 5 && f.bot.session.stores == 0 &&
+            f.bot.session.releases == 0 && f.stack.completed == 1,
+            "a window closed by native gold collection leaves no stale item or release operation");
     }
     {
         Fixture f;f.PreparePacket(5,{{0,LootItem{1,1}}});

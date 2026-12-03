@@ -156,6 +156,7 @@ bool PlayerbotAIConfig::Initialize()
     criticalHealth = config.GetIntDefault("AiPlayerbot.CriticalHealth", 20);
     lowHealth = config.GetIntDefault("AiPlayerbot.LowHealth", 50);
     mediumHealth = config.GetIntDefault("AiPlayerbot.MediumHealth", 70);
+    saveManaThreshold = std::clamp(config.GetIntDefault("AiPlayerbot.SaveManaThreshold", 60), 0, 100);
     almostFullHealth = config.GetIntDefault("AiPlayerbot.AlmostFullHealth", 90);
     lowMana = config.GetIntDefault("AiPlayerbot.LowMana", 15);
     mediumMana = config.GetIntDefault("AiPlayerbot.MediumMana", 40);
@@ -371,6 +372,43 @@ bool PlayerbotAIConfig::Initialize()
     startupRunTestsPending = !startupRunTests.empty();
     if (startupRunTestsPending)
         sLog.outString("Loaded %u startup runtest entries from config", static_cast<uint32>(startupRunTests.size()));
+
+    autoTestIntervalMin = static_cast<uint32>(std::max(0, config.GetIntDefault("AiPlayerbot.AutoTestIntervalMin", 0)));
+    autoTestSmokePerTick = static_cast<uint32>(std::max(1, config.GetIntDefault("AiPlayerbot.AutoTestSmokePerTick", 3)));
+    autoTestSample = boost::algorithm::trim_copy(config.GetStringDefault("AiPlayerbot.AutoTestSample", ""));
+    autoTestSmokeTests.clear();
+
+    if (autoTestIntervalMin)
+    {
+        const std::string smokeFile = boost::algorithm::trim_copy(config.GetStringDefault("AiPlayerbot.AutoTestSmokeFile", ""));
+        std::ifstream smokeStream(smokeFile.c_str());
+        if (smokeFile.empty())
+            sLog.outError("AiPlayerbot.AutoTestIntervalMin is %u but AiPlayerbot.AutoTestSmokeFile is empty: the trickle queues only its sample", autoTestIntervalMin);
+        else if (!smokeStream)
+            sLog.outError("AiPlayerbot.AutoTestSmokeFile '%s' could not be read: the trickle queues only its sample", smokeFile.c_str());
+        else
+        {
+            std::string line;
+            while (std::getline(smokeStream, line))
+            {
+                const size_t comment = line.find('#');
+                if (comment != std::string::npos)
+                    line.erase(comment);
+
+                line = boost::algorithm::trim_copy(line);
+                if (line.empty())
+                    continue;
+
+                const size_t nameEnd = line.find_first_of(" \t");
+                autoTestSmokeTests.push_back(nameEnd == std::string::npos ? line : line.substr(0, nameEnd));
+            }
+
+            sLog.outString("Loaded %u autotest smoke tests from %s", static_cast<uint32>(autoTestSmokeTests.size()), smokeFile.c_str());
+        }
+    }
+#else
+    if (config.GetIntDefault("AiPlayerbot.AutoTestIntervalMin", 0) > 0)
+        sLog.outString("AiPlayerbot.AutoTestIntervalMin is set but this build has GenerateBotTests off: the autotest trickle is disabled");
 #endif
     
 
@@ -857,7 +895,11 @@ bool PlayerbotAIConfig::IsInRandomAccountList(uint32 id)
 
 bool PlayerbotAIConfig::IsFreeAltBot(uint32 guid)
 {
-    std::shared_ptr<const std::set<uint32>> guids = freeAltBotGuids.load(std::memory_order_acquire);
+    std::shared_ptr<const std::set<uint32>> guids;
+    {
+        std::lock_guard<std::mutex> lock(freeAltBotGuidsLock);
+        guids = freeAltBotGuids;
+    }
     return guids->find(guid) != guids->end();
 }
 
@@ -867,7 +909,10 @@ void PlayerbotAIConfig::RebuildFreeAltBotGuids()
     for (const auto& bot : freeAltBots)
         guids.insert(bot.second);
 
-    freeAltBotGuids.store(std::make_shared<const std::set<uint32>>(std::move(guids)), std::memory_order_release);
+    std::shared_ptr<const std::set<uint32>> snapshot = std::make_shared<const std::set<uint32>>(std::move(guids));
+
+    std::lock_guard<std::mutex> lock(freeAltBotGuidsLock);
+    freeAltBotGuids = std::move(snapshot);
 }
 
 bool PlayerbotAIConfig::IsPartyBotBannedStrategy(const std::string& name)

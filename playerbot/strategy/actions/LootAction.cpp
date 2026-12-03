@@ -457,16 +457,19 @@ bool StoreLootAction::Execute(Event& event)
         return false;
     }
 
-    bool lootedSomething = false;
-    if (gold > 0)
+    const auto collectGold = [](Player* player)
     {
-        const uint32 moneyBefore = bot->GetMoney();
+        const auto moneyBefore = player->GetMoney();
         WorldPacket packet(CMSG_LOOT_MONEY, 0);
-        bot->GetSession()->HandleLootMoneyOpcode(packet);
-        lootedSomething = bot->GetMoney() > moneyBefore;
-    }
+        player->GetSession()->HandleLootMoneyOpcode(packet);
+        return player->GetMoney() > moneyBefore;
+    };
 
-    for (uint8 i = 0; i < items; ++i)
+    const bool sharedGold = gold > 0 && loot->GetOwnerSet().size() > 1;
+    bool lootedSomething = gold > 0 && !sharedGold && collectGold(bot);
+
+    // Native gold or item collection can close a fully looted container.
+    for (uint8 i = 0; i < items && bot->GetLootGuid() == guid; ++i)
     {
         uint32 itemid;
         uint32 randomPropertyId;
@@ -548,18 +551,42 @@ bool StoreLootAction::Execute(Event& event)
         BroadcastHelper::BroadcastLootingItem(ai, bot, proto, itemQualifier);
     }
 
-    if (lootedSomething)
-        AI_VALUE(LootObjectStack*, "available loot")->CompleteLoot(guid);
+    const auto finishLoot = [guid, lootedSomething, collectGold, mapId = bot->GetMapId(),
+        instanceId = bot->GetInstanceId()](Player* player, bool collectSharedGold)
+    {
+        if (!player->IsInWorld() || player->GetMapId() != mapId || player->GetInstanceId() != instanceId)
+            return;
+
+        PlayerbotAI* ai = player->GetPlayerbotAI();
+        AiObjectContext* context = ai->GetAiObjectContext();
+        const bool wasOpen = player->GetLootGuid() == guid;
+        bool madeProgress = lootedSomething;
+        if (collectSharedGold && wasOpen && sLootMgr.GetLoot(player))
+            madeProgress = collectGold(player) || madeProgress;
+
+        LootObjectStack* lootStack = AI_VALUE(LootObjectStack*, "available loot");
+        if (madeProgress)
+            lootStack->CompleteLoot(guid);
+        else
+            lootStack->DeferLoot(guid);
+        RESET_AI_VALUE2(bool, "should loot object", std::to_string(guid.GetRawValue()));
+
+        if (player->GetLootGuid() == guid)
+        {
+            WorldPacket packet(CMSG_LOOT_RELEASE, 8);
+            packet << guid;
+            player->GetSession()->HandleLootReleaseOpcode(packet);
+        }
+        if (wasOpen || madeProgress)
+            ai->AccelerateRespawn(guid);
+    };
+
+    // Shared gold can pay players on other maps. Resolve the loot attempt on
+    // the world thread after the native handler has awarded it.
+    if (sharedGold)
+        ai->RunInWorldThread([finishLoot](Player* player) { finishLoot(player, true); });
     else
-        AI_VALUE(LootObjectStack*, "available loot")->DeferLoot(guid);
-    RESET_AI_VALUE2(bool, "should loot object", std::to_string(guid.GetRawValue()));
-
-    // release loot
-    WorldPacket packet(CMSG_LOOT_RELEASE, 8);
-    packet << guid;
-    bot->GetSession()->HandleLootReleaseOpcode(packet);
-
-    ai->AccelerateRespawn(guid);
+        finishLoot(bot, false);
 
     return true;
 }

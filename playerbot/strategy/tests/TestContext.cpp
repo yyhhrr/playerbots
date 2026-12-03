@@ -1,5 +1,6 @@
 #include "TestContext.h"
 #include "playerbot/PlayerbotMgr.h"
+#include "playerbot/RandomPlayerbotMgr.h"
 
 using namespace ai;
 
@@ -16,6 +17,8 @@ void TestContext::Reset()
     cleanupPc = 0;
     cleanupPrepared = false;
     combatSeen = false;
+    tankTargetLoose = false;
+    tankTargetLogged = false;
     whoResponded = false;
     result = TestResult::PENDING;
     resultMessage.clear();

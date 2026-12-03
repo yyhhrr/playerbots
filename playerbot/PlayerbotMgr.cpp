@@ -131,6 +131,8 @@ void PlayerbotHolder::UpdateAIInternal(uint32 elapsed, bool minimal)
 
 void PlayerbotHolder::UpdateSessions(uint32 elapsed)
 {
+    PlayerbotAI::SetWorldThread();
+
     ForEachPlayerbot([&](Player* bot)
     {
         if (bot->GetPlayerbotAI() && bot->IsBeingTeleported())
@@ -2149,8 +2151,6 @@ void PlayerbotHolder::CreateBot(Player* master, const std::string param, std::li
 
         if (!testName.empty())
         {
-            testName = std::regex_replace(testName, std::regex("'"), "\\'");
-
             sRandomPlayerbotMgr.SetValue(botGuid, "test", 1, testName);
         }
         if (temporary)
@@ -2728,6 +2728,30 @@ void PlayerbotHolder::DepositTestResult(const std::string& testName, const std::
             break;
         }
     }
+}
+
+uint32 PlayerbotHolder::GetUnfinishedTestCount()
+{
+    std::lock_guard<std::mutex> lock(testResultsMutex);
+
+    uint32 unfinished = 0;
+    for (const auto& pt : pendingTests)
+        if (!pt.completed)
+            ++unfinished;
+
+    return unfinished;
+}
+
+std::vector<PlayerbotHolder::PendingTest> PlayerbotHolder::TakeTestResultsSince(size_t& seen)
+{
+    std::lock_guard<std::mutex> lock(testResultsMutex);
+
+    std::vector<PendingTest> fresh;
+    for (size_t i = seen; i < testResults.size(); ++i)
+        fresh.push_back(testResults[i]);
+
+    seen = testResults.size();
+    return fresh;
 }
 #endif
 

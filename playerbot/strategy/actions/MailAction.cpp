@@ -7,8 +7,6 @@
 
 using namespace ai;
 
-std::map<std::string, MailProcessor*> MailAction::processors;
-
 class TellMailProcessor : public MailProcessor
 {
 public:
@@ -66,8 +64,6 @@ public:
         return true;
     }
 
-    static TellMailProcessor instance;
-
 private:
     std::list<std::string> tells;
 };
@@ -80,6 +76,7 @@ public:
     {
         copper = 0;
         items.clear();
+        queuedItems = 0;
         return true;
     }
 
@@ -106,10 +103,10 @@ public:
                 ai->TellPlayer(requester, out.str(), PlayerbotSecurityLevel::PLAYERBOT_SECURITY_ALLOW_ALL, false);
             }
 
-            WorldPacket packet;
+            WorldPacket packet(CMSG_MAIL_TAKE_MONEY);
             packet << mailbox;
             packet << mail->messageID;
-            bot->GetSession()->HandleMailTakeMoney(packet);
+            ai->QueuePacket(packet);
             RemoveMail(bot, mail->messageID, mailbox);
         }
         else if (mail->has_items)
@@ -124,7 +121,7 @@ public:
 
             for (std::list<uint32>::iterator i = guids.begin(); i != guids.end(); ++i)
             {
-                WorldPacket packet;
+                WorldPacket packet(CMSG_MAIL_TAKE_ITEM);
                 packet << mailbox;
                 packet << mail->messageID;
 #ifndef MANGOSBOT_ZERO
@@ -146,7 +143,8 @@ public:
                     }
                 }
 
-                bot->GetSession()->HandleMailTakeItem(packet);
+                ai->QueuePacket(packet);
+                ++queuedItems;
             }
 
             RemoveMail(bot, mail->messageID, mailbox);
@@ -188,9 +186,8 @@ public:
         return true;
     }
 
-    static TakeMailProcessor instance;
-
 private:
+    // The items reach the bags when the world thread handles the queued packets
     bool CheckBagSpace(Player* bot)
     {
         uint32 totalused = 0, total = 16;
@@ -211,11 +208,12 @@ private:
 
         }
 
-        return totalfree >= 2;
+        return totalfree >= queuedItems + 2;
     }
 
 private:
     uint32 copper = 0;
+    uint32 queuedItems = 0;
     std::vector<std::string> items;
 };
 
@@ -230,8 +228,6 @@ public:
         ai->TellPlayer(requester, out.str(), PlayerbotSecurityLevel::PLAYERBOT_SECURITY_ALLOW_ALL, false);
         return true;
     }
-
-    static DeleteMailProcessor instance;
 };
 
 class ReadMailProcessor : public MailProcessor
@@ -253,14 +249,7 @@ public:
 #endif
         return true;
     }
-
-    static ReadMailProcessor instance;
 };
-
-TellMailProcessor TellMailProcessor::instance;
-TakeMailProcessor TakeMailProcessor::instance;
-DeleteMailProcessor DeleteMailProcessor::instance;
-ReadMailProcessor ReadMailProcessor::instance;
 
 bool MailAction::Execute(Event& event)
 {
@@ -274,13 +263,18 @@ bool MailAction::Execute(Event& event)
         return false;
     }
 
-    if (processors.empty())
+    // The processors keep state while they run: bots on different maps run this at the same time
+    TellMailProcessor tellProcessor;
+    TakeMailProcessor takeProcessor;
+    DeleteMailProcessor deleteProcessor;
+    ReadMailProcessor readProcessor;
+    std::map<std::string, MailProcessor*> processors =
     {
-        processors["?"] = &TellMailProcessor::instance;
-        processors["take"] = &TakeMailProcessor::instance;
-        processors["delete"] = &DeleteMailProcessor::instance;
-        processors["read"] = &ReadMailProcessor::instance;
-    }
+        { "?", &tellProcessor },
+        { "take", &takeProcessor },
+        { "delete", &deleteProcessor },
+        { "read", &readProcessor }
+    };
 
     std::string text = event.getParam();
     if (text.empty())
@@ -329,13 +323,15 @@ bool MailAction::Execute(Event& event)
 
 void MailProcessor::RemoveMail(Player* bot, uint32 id, ObjectGuid mailbox)
 {
-    WorldPacket packet;
+    WorldPacket packet(CMSG_MAIL_DELETE);
     packet << mailbox;
     packet << id;
 #ifndef MANGOSBOT_ZERO
     packet << (uint32)0; //mailTemplateId
 #endif
-    bot->GetSession()->HandleMailDelete(packet);
+    // The session handles its packets in order: the money and items queued
+    // before are taken first
+    bot->GetPlayerbotAI()->QueuePacket(packet);
 }
 
 ObjectGuid MailProcessor::FindMailbox(PlayerbotAI* ai)

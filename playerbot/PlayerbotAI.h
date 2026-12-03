@@ -424,6 +424,22 @@ public:
     // map's player (teleports, resets, ...) from a foreign map thread.
     void RunOnOwningThread(Player* target, std::function<void(Player*)> action);
 
+    // Groups, guilds, arena teams and instances are shared with players of other
+    // maps: the code that writes them runs in the world thread, while no map is
+    // updating. On the world thread the function runs at once; from a map thread
+    // it runs at the start of the next world update, on the bot found again by
+    // guid, so it captures values only.
+    void RunInWorldThread(std::function<void(Player*)> function);
+
+    // Runs the named action in the world thread, with a copy of the event whose
+    // owner is found again by guid. Returns false on the world thread, where the
+    // caller goes on with the action.
+    bool RunActionInWorldThread(const std::string& name, Event& event);
+
+    // The world thread is the one that updates the bot sessions
+    static void SetWorldThread();
+    static bool IsWorldThread();
+
     // Uses the normal summon path: sets the summon point and sends SMSG_SUMMON_REQUEST so the
     // target accepts and teleports itself on its own map thread. Works for bots and real players.
     // Returns false when target cannot accept a summon (dead, in combat, no session) and the
@@ -708,6 +724,9 @@ public:
     void SetJumpDestination(const WorldPosition& pos) { jumpDestination = pos; }
     void ResetJumpDestination() { jumpDestination = WorldPosition(); }
 
+    void SetStuckDroppedTarget(ObjectGuid guid);
+    bool IsStuckDroppedTarget(ObjectGuid guid) const;
+
     bool IsJumping() { return jumpTime; }
     void SetFallAfterJump() { fallAfterJump = true; }
     void SetJumpTime(uint32 time) { jumpTime = time; }
@@ -755,6 +774,10 @@ public:
     bool CanEnterArea(const AreaTrigger* area);
     void Unmount();
 
+    // Hands a packet to the bot's session as a client would send it. The world
+    // thread handles a PROCESS_THREADUNSAFE opcode at its next session update,
+    // when no map is updating; the bot AI itself runs in the thread of its map.
+    // A PROCESS_MAP_THREAD opcode is never handled: a bot session has no socket.
     void QueuePacket(WorldPacket& pkt);
 
     float GetLevelFloat() const;
@@ -785,6 +808,8 @@ protected:
 	Player* master;
 	uint32 accountId;
     ObjectGuid m_killWatchTarget;
+    ObjectGuid stuckDroppedTarget;
+    uint32 stuckDroppedTime = 0;
     uint32 progressKills = 0;
     std::map<uint32, time_t> progressKillRegistry;
     std::deque<time_t> killTimes;

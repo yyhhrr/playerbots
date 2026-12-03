@@ -3233,7 +3233,16 @@ bool BGTactics::Execute(Event& event)
     }
 
     if (getName() == "check objective")
+    {
+        if (bgType == BATTLEGROUND_AV)
+        {
+            WorldLocation defendLocation;
+            if (SelectAvNearbyDefendObjective(defendLocation))
+                return SetAvNearbyDefendObjective(defendLocation);
+        }
+
         return resetObjective();
+    }
 
     return false;
 }

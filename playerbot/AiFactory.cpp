@@ -527,6 +527,12 @@ void AiFactory::AddDefaultCombatStrategies(Player* player, PlayerbotAI* const fa
 #endif
     }
 
+    auto addConserveMana = [&]()
+    {
+        if (combatEngine->ContainsStrategy(STRATEGY_TYPE_HEAL))
+            combatEngine->addStrategy("conserve mana");
+    };
+
     if (facade->IsRealPlayer() || sRandomPlayerbotMgr.IsFreeBot(player))
 	{
         combatEngine->addStrategy("roll");
@@ -592,10 +598,12 @@ void AiFactory::AddDefaultCombatStrategies(Player* player, PlayerbotAI* const fa
         // remove threat for now
         //engine->removeStrategy("threat");
 
+        addConserveMana();
         combatEngine->ChangeStrategy(sPlayerbotAIConfig.randomBotCombatStrategies);
     }
     else
     {
+        addConserveMana();
         combatEngine->ChangeStrategy(sPlayerbotAIConfig.combatStrategies);
     }
 

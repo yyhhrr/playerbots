@@ -100,6 +100,7 @@ private:
 #ifdef GenerateBotTests
     std::list<std::string> HandleRunTest(Player* master, const std::string param, AccountTypes security);
 
+protected:
     struct PendingTest
     {
         std::string testName;
@@ -112,6 +113,10 @@ private:
         time_t started = 0;
     };
 
+    uint32 GetUnfinishedTestCount();
+    std::vector<PendingTest> TakeTestResultsSince(size_t& seen);
+
+private:
     void UpdatePendingTests(uint32 elapsed);
     void QueueWatchReport();
     std::mutex testResultsMutex;

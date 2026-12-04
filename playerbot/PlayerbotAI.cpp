@@ -1267,7 +1267,7 @@ void PlayerbotAI::OnDeath()
 
                 out << "\"," << std::to_string(adds);
 
-                sPlayerbotAIConfig.log("deaths.csv", out.str().c_str());
+                sPlayerbotAIConfig.logRaw("deaths.csv", out.str());
             }
         }
 
@@ -2678,7 +2678,7 @@ void PlayerbotAI::ChangeEngine(BotState type)
             WorldPosition(bot).printWKT(out);
             out << sPlayerbotAIConfig.LocationColumns(bot);
 
-            sPlayerbotAIConfig.log("bot_states.csv", out.str().c_str());
+            sPlayerbotAIConfig.logRaw("bot_states.csv", out.str());
         }
 
         currentEngine = engine;
@@ -4312,10 +4312,10 @@ bool PlayerbotAI::TellPlayerNoFacing(Player* player, std::string text, Playerbot
                 fileName += ".csv";
                 if (!sPlayerbotAIConfig.isLogOpen(fileName))
                     sPlayerbotAIConfig.openLog(fileName, "a", true);
-                sPlayerbotAIConfig.log(fileName, out.str().c_str());
+                sPlayerbotAIConfig.logRaw(fileName, out.str());
             }
             else
-                sPlayerbotAIConfig.log("chat_log.csv", out.str().c_str());
+                sPlayerbotAIConfig.logRaw("chat_log.csv", out.str());
         }
 
         WorldPacket data;

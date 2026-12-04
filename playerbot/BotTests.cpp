@@ -5,8 +5,10 @@
 #include <algorithm>
 #include <cctype>
 #include <cerrno>
+#include <cstdlib>
 #include <deque>
 #include <iomanip>
+#include <limits>
 #include <map>
 #include <set>
 #include <sstream>
@@ -813,6 +815,26 @@ namespace
                 << "</ul></body></html>";
         WriteTextFile(JoinPath(logsDir, LANDING_PAGE_FILE), landing.str());
     }
+
+    bool ParseLogInt(const std::string& text, int64& value)
+    {
+        const char* begin = text.c_str();
+        char* end = nullptr;
+
+        errno = 0;
+        long long parsed = std::strtoll(begin, &end, 10);
+        if (end == begin || errno == ERANGE)
+            return false;
+
+        while (*end == ' ' || *end == '\t' || *end == '\r' || *end == '\n')
+            ++end;
+
+        if (*end != '\0')
+            return false;
+
+        value = parsed;
+        return true;
+    }
 }
 
 void LogAnalysis::RunAnalysis()
@@ -890,7 +912,7 @@ void LogAnalysis::AnalyseTestResults()
         << ",{impossible," << summary.impossible << "}"
         << ",{passRate," << FormatPassRate(summary.pass, summary.total) << "}";
 
-    sPlayerbotAIConfig.log("log_analysis.csv", out.str().c_str());
+    sPlayerbotAIConfig.logRaw("log_analysis.csv", out.str());
 
     std::vector<HistoryRow> historyRows = LoadHistoryRows(historyPath);
 
@@ -939,7 +961,7 @@ void LogAnalysis::AnalysePid()
 
         Tokens tokens = StrSplit(line, ",");
 
-        if (tokens.size() < 8)
+        if (tokens.size() < 9)
             continue;
 
         if (tokens.size() > 50)//Multiple servers running
@@ -948,20 +970,30 @@ void LogAnalysis::AnalysePid()
         if (tokens[0] == "Timestamp") //Header line
             continue;
 
-        activeBots.push_back(stoi(tokens[6]));
-        totalBots.push_back(stoi(tokens[7]));
-        avgDiff.push_back(stoi(tokens[2]));
+        int64 activeBotsValue, totalBotsValue, avgDiffValue, runTimeValue;
+        if (!ParseLogInt(tokens[7], activeBotsValue) ||
+            !ParseLogInt(tokens[8], totalBotsValue) ||
+            !ParseLogInt(tokens[2], avgDiffValue) ||
+            activeBotsValue < 0 || totalBotsValue < 0)
+            continue;
+
         if (tokens[0][0] == '.')
             tokens[0] = "0" + tokens[0];
 
-        if (!Qualified::isValidNumberString(tokens[0]))
+        if (!Qualified::isValidNumberString(tokens[0]) ||
+            !ParseLogInt(tokens[0], runTimeValue) ||
+            runTimeValue < 0 || runTimeValue > int64(std::numeric_limits<uint32>::max()))
             continue;
 
-        runTime = stoi(tokens[0]);
+        runTime = uint32(runTimeValue);
 
-        if ((uint32)stoi(tokens[7]) > maxBots)
+        activeBots.push_back(uint32(activeBotsValue));
+        totalBots.push_back(uint32(totalBotsValue));
+        avgDiff.push_back(uint32(avgDiffValue));
+
+        if (activeBots.back() > maxBots)
         {
-            maxBots = (uint32)stoi(tokens[7]);
+            maxBots = activeBots.back();
             start = avgDiff.size();
         }
     }
@@ -996,7 +1028,7 @@ void LogAnalysis::AnalysePid()
 
     out << sPlayerbotAIConfig.GetTimestampStr()  << "," << "PID" << "," << ss.str().c_str() << "," << aDiff << "," << aBots << "," << maxBots;
 
-    sPlayerbotAIConfig.log("log_analysis.csv", out.str().c_str());
+    sPlayerbotAIConfig.logRaw("log_analysis.csv", out.str());
 
     sLog.outString("========= LAST SERVER RUNTIME: %s", ss.str().c_str());
     sLog.outString("========= AVG DIFF [%d] & AVG ACTIVE BOTS [%d/%d]", aDiff, aBots, maxBots);
@@ -1105,7 +1137,7 @@ void LogAnalysis::AnalyseEvents()
             sLog.outError("Event %s was only seen %d times", event.first.c_str(), eventCount[event.first]);
     }
 
-    sPlayerbotAIConfig.log("log_analysis.csv", out.str().c_str());
+    sPlayerbotAIConfig.logRaw("log_analysis.csv", out.str());
 }
 
 void LogAnalysis::AnalyseQuests()
@@ -1190,7 +1222,7 @@ void LogAnalysis::AnalyseQuests()
         }
     }
 
-    sPlayerbotAIConfig.log("log_analysis.csv", out.str().c_str());
+    sPlayerbotAIConfig.logRaw("log_analysis.csv", out.str());
 }
 
 void LogAnalysis::AnalyseCounts()
@@ -1271,7 +1303,7 @@ void LogAnalysis::AnalyseCounts()
         for(auto& l:list)
             out << ",{" << l.first << "," << l.second << "}";
 
-        sPlayerbotAIConfig.log("log_analysis.csv", out.str().c_str());
+        sPlayerbotAIConfig.logRaw("log_analysis.csv", out.str());
 
         sLog.outString("[Top %d %s]", maxShow, countType[count.first].c_str());
         for (uint32 i = 0; i < std::min(maxShow, (uint32)list.size()); i++)

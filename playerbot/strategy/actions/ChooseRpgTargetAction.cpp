@@ -15,6 +15,11 @@
 
 using namespace ai;
 
+static const char* RpgGameObjectValueName(Player* bot)
+{
+    return bot->GetMap()->IsDungeon() ? "nearest game objects" : "nearest game objects no los";
+}
+
 bool ChooseRpgTargetAction::HasSameTarget(ObjectGuid guid, uint32 max, std::list<ObjectGuid>& nearGuids)
 {
     if (ai->HasRealPlayerMaster())
@@ -57,6 +62,7 @@ bool ChooseRpgTargetAction::HasSameTarget(ObjectGuid guid, uint32 max, std::list
 std::unordered_map<ObjectGuid, float> ChooseRpgTargetAction::GetTargets(Player* requester, bool debug)
 {
     TravelTarget* travelTarget = AI_VALUE(TravelTarget*, "travel target");
+    const int32 travelEntry = travelTarget->GetEntry();
     focusQuestTravelList focusList = AI_VALUE(focusQuestTravelList, "focus travel target");
 
     GuidPosition masterRpgTarget;
@@ -71,7 +77,7 @@ std::unordered_map<ObjectGuid, float> ChooseRpgTargetAction::GetTargets(Player* 
 
     //Gather all nearby npc's (+some creatures), game objects and players.
     std::list<ObjectGuid> possibleTargets = AI_VALUE(std::list<ObjectGuid>, "possible rpg targets");
-    std::list<ObjectGuid> possibleObjects = bot->GetMap()->IsDungeon() ? AI_VALUE(std::list<ObjectGuid>, "nearest game objects") : AI_VALUE(std::list<ObjectGuid>, "nearest game objects no los");
+    std::list<ObjectGuid> possibleObjects = AI_VALUE(std::list<ObjectGuid>, RpgGameObjectValueName(bot));
     std::list<ObjectGuid> possiblePlayers = AI_VALUE(std::list<ObjectGuid>, "nearest friendly players");
 
     //List of targets that we rpg'ed with before and should be ignored.
@@ -148,8 +154,9 @@ std::unordered_map<ObjectGuid, float> ChooseRpgTargetAction::GetTargets(Player* 
         if (!guidP)
             SkipRpgTarget("not found on map/instance.");       
 
-        int32 travelEntry = guidP.IsGameObject() ? -(int32)guidP.GetEntry() : (int32)guidP.GetEntry();
-        bool isTravelTarget = (travelEntry == travelTarget->GetEntry());
+        const int32 entry = static_cast<int32>(guidP.GetEntry());
+        const int32 candidateEntry = guidP.IsGameObject() ? -entry : entry;
+        const bool isTravelTarget = travelEntry != 0 && candidateEntry == travelEntry;
 
         //Stop to save peformance.
         if (checked >= maxCheck && !isTravelTarget)
@@ -541,7 +548,9 @@ bool ChooseRpgTargetAction::isUseful()
     if (AI_VALUE(bool, "travel target traveling"))
         return false;
 
-    if (AI_VALUE(std::list<ObjectGuid>, "possible rpg targets").empty())
+    if (AI_VALUE(std::list<ObjectGuid>, "possible rpg targets").empty() &&
+        AI_VALUE(std::list<ObjectGuid>, "nearest friendly players").empty() &&
+        AI_VALUE(std::list<ObjectGuid>, RpgGameObjectValueName(bot)).empty())
         return false;
 
     //Not stay, not guard, not combat, not trading and group ready.

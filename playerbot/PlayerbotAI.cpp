@@ -2,6 +2,7 @@
 #include "playerbot/playerbot.h"
 #include <stdarg.h>
 #include <algorithm>
+#include <charconv>
 #include <iomanip>
 
 #include "playerbot/AiFactory.h"
@@ -35,6 +36,7 @@
 #include "Entities/Pet.h"
 #include "Spells/SpellAuras.h"
 #include "Spells/SpellMgr.h"
+#include "Server/DBCStores.h"
 #include "PlayerbotDbStore.h"
 #include "Enchanting.h"
 #include "strategy/values/PositionValue.h"
@@ -87,6 +89,44 @@ uint32 PlayerbotChatHandler::extractQuestId(std::string str)
     size_t pos = str.find("|Hquest:");
     if (pos != std::string::npos)
         return static_cast<uint32>(strtoul(str.c_str() + pos + 8, nullptr, 10));
+
+    if (!str.empty() && str[0] >= '0' && str[0] <= '9')
+        return static_cast<uint32>(strtoul(str.c_str(), nullptr, 10));
+
+    return 0;
+}
+
+uint32 PlayerbotChatHandler::extractSpellId(std::string str)
+{
+    // Parse locally because ChatHandler::Extract* uses strtok on map threads.
+    size_t pos = str.find("|Hspell:");
+    if (pos != std::string::npos)
+        return static_cast<uint32>(strtoul(str.c_str() + pos + 8, nullptr, 10));
+
+    pos = str.find("|Henchant:");
+    if (pos != std::string::npos)
+        return static_cast<uint32>(strtoul(str.c_str() + pos + 10, nullptr, 10));
+
+    constexpr char talentPrefix[] = "|Htalent:";
+    pos = str.find(talentPrefix);
+    if (pos != std::string::npos)
+    {
+        const char* start = str.data() + pos + sizeof(talentPrefix) - 1;
+        const char* end = str.data() + str.size();
+        uint32 talentId = 0;
+        const auto idResult = std::from_chars(start, end, talentId);
+        if (idResult.ec != std::errc{} || idResult.ptr == end || (*idResult.ptr != ':' && *idResult.ptr != ','))
+            return 0;
+
+        int32 rank = 0;
+        const auto rankResult = std::from_chars(idResult.ptr + 1, end, rank);
+        if (rankResult.ec != std::errc{} || rankResult.ptr == end || *rankResult.ptr != '|' || rank >= MAX_TALENT_RANK)
+            return 0;
+
+        const TalentEntry* talent = sTalentStore.LookupEntry(talentId);
+        // Shift-clicking an unlearned talent supplies rank -1.
+        return talent ? talent->RankID[std::max(rank, int32(0))] : 0;
+    }
 
     if (!str.empty() && str[0] >= '0' && str[0] <= '9')
         return static_cast<uint32>(strtoul(str.c_str(), nullptr, 10));

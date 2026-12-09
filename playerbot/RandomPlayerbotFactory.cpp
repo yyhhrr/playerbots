@@ -346,36 +346,37 @@ bool RandomPlayerbotFactory::CreateRandomBot(uint8 cls, uint8 inputRace)
     sLog.outDebug( "Creating new random bot for class %d", cls);
 
     uint8 gender = urand(0, 1) ? GENDER_MALE : GENDER_FEMALE;
+    const uint8 alternateGender = gender == GENDER_MALE ? GENDER_FEMALE : GENDER_MALE;
 
     uint8 race = inputRace == 0 ? GetRandomRace(cls) : inputRace;
 
     uint8 skin = 0, face = 0, hairStyle = 0, hairColor = 0, facialHair = 0;
-    if (!RandomizeAppearance(race, cls, gender, skin, face, hairStyle, hairColor, facialHair))
+    auto names = freeNames.end();
+    bool hasAvailableNames = false;
+    // The caller already holds nameMutex. Check both pools here and reserve a
+    // name only after finding a valid appearance for the same gender.
+    for (uint8 candidateGender : {gender, alternateGender})
     {
-        sLog.outError("Unable to select an appearance for random bot race %u, gender %u", uint32(race), uint32(gender));
-        return false;
+        const auto pool = freeNames.find(CombineRaceAndGender(candidateGender, race));
+        if (pool == freeNames.end() || pool->second.empty())
+            continue;
+
+        hasAvailableNames = true;
+        if (!RandomizeAppearance(race, cls, candidateGender, skin, face, hairStyle, hairColor, facialHair))
+        {
+            static std::set<std::pair<uint8, uint8>> reportedGaps;
+            if (reportedGaps.emplace(race, candidateGender).second)
+                sLog.outError("Unable to select an appearance for random bot race %u, gender %u, class %u; check CharSections in the client DBC files",
+                    uint32(race), uint32(candidateGender), uint32(cls));
+            continue;
+        }
+
+        gender = candidateGender;
+        names = pool;
+        break;
     }
 
-    NameRaceAndGender raceAndGender = CombineRaceAndGender(gender, race);
-
-    std::string name;
-    auto it = freeNames.find(raceAndGender);
-    if (it == freeNames.end() || it->second.empty())
-    {
-        // The rolled gender has no names left. Try the other one before giving up -
-        // the old code's comment promised exactly this ("First try other gender")
-        // but called CreateRandomBotName, which locks the same non-recursive
-        // nameMutex this function already holds and so self-deadlocked the world
-        // thread; it also just re-tested this same empty-pool condition and
-        // returned "", so there was nothing to reach. Checking both genders here
-        // also makes failure depend on the race alone rather than on the gender
-        // roll, which is what lets the caller treat a failure as conclusive.
-        gender = (gender == GENDER_MALE) ? GENDER_FEMALE : GENDER_MALE;
-        raceAndGender = CombineRaceAndGender(gender, race);
-        it = freeNames.find(raceAndGender);
-    }
-
-    if (it == freeNames.end() || it->second.empty())
+    if (!hasAvailableNames)
     {
         static std::set<uint8> reportedRaces;
         if (reportedRaces.insert(race).second)
@@ -383,13 +384,13 @@ bool RandomPlayerbotFactory::CreateRandomBot(uint8 cls, uint8 inputRace)
                 static_cast<uint32>(race));
         return false;
     }
-    else
-    {
-        uint32 i = urand(0, it->second.size() - 1);
-        name = it->second[i];
-        swap(it->second[i], it->second.back());
-        it->second.pop_back();
-    }
+    if (names == freeNames.end())
+        return false;
+
+    const uint32 nameIndex = urand(0, names->second.size() - 1);
+    const std::string name = names->second[nameIndex];
+    std::swap(names->second[nameIndex], names->second.back());
+    names->second.pop_back();
 
     if (name.empty())
         return false;

@@ -53,14 +53,14 @@ bool UnstuckAction::Execute(Event& event)
     Player* bot = ai->GetBot();
     Player* master = ai->GetMaster();
 
-    for (const char* check : { "move stuck", "move long stuck", "combat stuck", "combat long stuck" })
+    const auto recover = [&](const char* action, const char* check)
     {
-        if (source.find(check) != std::string::npos)
-        {
-            ai->MarkStuckRearmed(check);
-            break;
-        }
-    }
+        if (!ai->DoSpecificAction(action, event, true))
+            return false;
+
+        ai->MarkStuckRearmed(check);
+        return true;
+    };
 
     if (sPlayerbotAIConfig.hasLog("bot_events.csv"))
         sPlayerbotAIConfig.logEvent(ai, "Unstuck", source.empty() ? "none" : source, StuckInputs(ai));
@@ -76,42 +76,30 @@ bool UnstuckAction::Execute(Event& event)
     if (source.find("move stuck") != std::string::npos)
     {
         ai->TellDebug(master, "Unstuck: Move stuck detected, resetting.", "debug unstuck");
-        return ai->DoSpecificAction("reset", event, true);
+        return recover("reset", "move stuck");
     }
 
     // Handle long move stuck scenarios
     if (source.find("move long stuck") != std::string::npos)
     {
         ai->TellDebug(master, "Unstuck: Long move stuck detected, attempting hearthstone or repop.", "debug unstuck");
-        if (AI_VALUE2(bool, "action useful", "hearthstone") && bot->IsAlive())
-        {
-            return ai->DoSpecificAction("hearthstone", event, true);
-        }
-        else
-        {
-            return ai->DoSpecificAction("repop", event, true);
-        }
+        const char* action = AI_VALUE2(bool, "action useful", "hearthstone") && bot->IsAlive() ? "hearthstone" : "repop";
+        return recover(action, "move long stuck");
     }
 
     // Handle combat stuck scenarios
     if (source.find("combat stuck") != std::string::npos)
     {
         ai->TellDebug(master, "Unstuck: Combat stuck detected, resetting position.", "debug unstuck");
-        return ai->DoSpecificAction("reset", event, true);
+        return recover("reset", "combat stuck");
     }
 
     // Handle long combat stuck scenarios
     if (source.find("combat long stuck") != std::string::npos)
     {
         ai->TellDebug(master, "Unstuck: Long combat stuck detected, attempting hearthstone or repop.", "debug unstuck");
-        if (AI_VALUE2(bool, "action useful", "hearthstone") && bot->IsAlive())
-        {
-            return ai->DoSpecificAction("hearthstone", event, true);
-        }
-        else
-        {
-            return ai->DoSpecificAction("repop", event, true);
-        }
+        const char* action = AI_VALUE2(bool, "action useful", "hearthstone") && bot->IsAlive() ? "hearthstone" : "repop";
+        return recover(action, "combat long stuck");
     }
 
     // Fallback to reset if no specific condition is met

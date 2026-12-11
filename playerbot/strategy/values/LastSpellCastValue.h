@@ -6,26 +6,26 @@ namespace ai
     class LastSpellCast 
     {
     public:
-        LastSpellCast() : id(0),time(0) {}
+        LastSpellCast() : id(0), startedAtMs(0) {}
 
     public:
-        void Set(uint32 id, ObjectGuid target, time_t time)
+        void Set(uint32 id, ObjectGuid target, uint32 startedAtMs)
         {
             this->id = id;
             this->target = target;
-            this->time = time;
+            this->startedAtMs = startedAtMs;
         }
         
         void Reset()
         {
             id = 0;
             target.Set(0);
-            time = 0;
+            startedAtMs = 0;
         }
     public:
         uint32 id;
         ObjectGuid target;
-        time_t time;
+        uint32 startedAtMs;
     };
    
     class LastSpellCastValue : public ManualSetValue<LastSpellCast&>

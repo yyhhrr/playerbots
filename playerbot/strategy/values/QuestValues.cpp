@@ -674,7 +674,8 @@ namespace
 		return best;
 	}
 
-	GameObject* NearestNeededGameObject(Player* bot, std::vector<int32> const& entries, float radius)
+    GameObject* NearestNeededGameObject(Player* bot, std::vector<int32> const& entries, float radius,
+        std::map<ObjectGuid, time_t> const& usedTargets, time_t now)
 	{
 		std::set<uint32> wanted;
 
@@ -695,6 +696,11 @@ namespace
 
 		for (GameObject* object : objects)
 		{
+            auto used = usedTargets.find(object->GetObjectGuid());
+
+            if (used != usedTargets.end() && used->second > now)
+                continue;
+
 			float distance = bot->GetDistance(object);
 
 			if (distance <= bestDistance)
@@ -751,11 +757,6 @@ CanUseItemOn::ItemUse CanUseItemOn::GetQuestItemUse(PlayerbotAI* ai)
 		if (!sServerFacade.IsSpellReady(bot, spellId) || !sServerFacade.IsSpellReady(bot, spellId, proto->ItemId))
 			continue;
 
-		std::vector<int32> neededEntries = PendingObjectiveEntries(ai, proto->ItemId);
-
-		if (neededEntries.empty())
-			continue;
-
 		float radius = GetScriptTargetRadius(spellInfo, bot->GetMap());
 		float castRange = GetSpellMaxRange(sSpellRangeStore.LookupEntry(spellInfo->rangeIndex));
 
@@ -765,6 +766,7 @@ CanUseItemOn::ItemUse CanUseItemOn::GetQuestItemUse(PlayerbotAI* ai)
 		uint32 targetType = spellInfo->EffectImplicitTargetA[EFFECT_INDEX_0];
 		uint32 secondType = spellInfo->EffectImplicitTargetB[EFFECT_INDEX_0];
 
+        // Script targets may be needed for their quest item drops alone.
 		if (targetType == TARGET_UNIT_SCRIPT_NEAR_CASTER)
 		{
 			std::vector<int32> scriptEntries = ScriptTargetEntries(ai, proto->ItemId, spellId, SPELL_TARGET_TYPE_CREATURE);
@@ -782,6 +784,8 @@ CanUseItemOn::ItemUse CanUseItemOn::GetQuestItemUse(PlayerbotAI* ai)
 			return result;
 		}
 
+        std::vector<int32> neededEntries = PendingObjectiveEntries(ai, proto->ItemId);
+
 		if (targetType == TARGET_GAMEOBJECT || targetType == TARGET_GAMEOBJECT_SCRIPT_NEAR_CASTER ||
 			secondType == TARGET_GAMEOBJECT || secondType == TARGET_GAMEOBJECT_SCRIPT_NEAR_CASTER)
 		{
@@ -793,20 +797,18 @@ CanUseItemOn::ItemUse CanUseItemOn::GetQuestItemUse(PlayerbotAI* ai)
 			for (int32 entry : ScriptTargetEntries(ai, proto->ItemId, spellId, SPELL_TARGET_TYPE_GAMEOBJECT))
 				objectEntries.push_back(entry);
 
-			GameObject* object = NearestNeededGameObject(bot, objectEntries, radius);
+            GameObject* object = NearestNeededGameObject(bot, objectEntries, radius, usedTargets, now);
 
 			if (!object)
-				continue;
-
-			auto used = usedTargets.find(object->GetObjectGuid());
-
-			if (used != usedTargets.end() && used->second > now)
 				continue;
 
 			result.item = item;
 			result.gameObject = object;
 			return result;
 		}
+
+        if (neededEntries.empty())
+            continue;
 
 		bool picksUnit = targetType == TARGET_UNIT || targetType == TARGET_UNIT_ENEMY;
 
@@ -824,7 +826,7 @@ CanUseItemOn::ItemUse CanUseItemOn::GetQuestItemUse(PlayerbotAI* ai)
 
 			if (!spellInfo->RequiresSpellFocus &&
 				!NearestNeededUnit(bot, neededEntries, hereRadius, usedTargets, now) &&
-				!NearestNeededGameObject(bot, neededEntries, hereRadius))
+                !NearestNeededGameObject(bot, neededEntries, hereRadius, {}, now))
 				continue;
 
 			result.item = item;

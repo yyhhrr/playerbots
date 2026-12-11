@@ -212,9 +212,10 @@ bool TryCapture(PlayerbotAI* ai)
         if (bot->IsMounted()) bot->RemoveSpellsCausingAura(SPELL_AURA_MOUNTED);
         if (bot->IsInDisallowedMountForm()) bot->RemoveSpellsCausingAura(SPELL_AURA_MOD_SHAPESHIFT);
         ai->StopMoving();
+        const uint32 startedAtMs = WorldTimer::getMSTime();
         context->GetValue<int32>("manual int", "alterac capture health")->Set(int32(bot->GetHealth()));
-        context->GetValue<int32>("manual int", "alterac capture started")->Set(int32(WorldTimer::getMSTime()));
-        context->GetValue<LastSpellCast&>("last spell cast")->Get().Set(CaptureSpellId, flag->GetObjectGuid(), time(0));
+        context->GetValue<int32>("manual int", "alterac capture started")->Set(int32(startedAtMs));
+        context->GetValue<LastSpellCast&>("last spell cast")->Get().Set(CaptureSpellId, flag->GetObjectGuid(), startedAtMs);
         Spell* spell = new Spell(bot, entry, false);
         spell->m_targets.setGOTarget(flag);
         if (spell->SpellStart(&spell->m_targets) != SPELL_CAST_OK)

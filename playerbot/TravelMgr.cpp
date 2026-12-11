@@ -859,8 +859,24 @@ TravelTarget::TravelTarget(PlayerbotAI* ai) : AiObject(ai)
 }
 
 void TravelTarget::SetTarget(TravelDestination* tDestination1, WorldPosition* wPosition1) {
-    if (dynamic_cast<TemporaryTravelDestination*>(tDestination) && tDestination1 != tDestination)
-        delete tDestination;
+    //A temporary destination lives until the last target using it moves on: group members copy the pointer.
+    std::shared_ptr<TemporaryTravelDestination> ownership;
+    if (TemporaryTravelDestination* temporary = dynamic_cast<TemporaryTravelDestination*>(tDestination1))
+        ownership = temporary->weak_from_this().lock();
+
+    SetTargetOwned(tDestination1, wPosition1, std::move(ownership));
+}
+
+void TravelTarget::SetTarget(std::shared_ptr<TemporaryTravelDestination> temporary) {
+    TemporaryTravelDestination* destination = temporary.get();
+    WorldPosition* position = temporary ? temporary->GetPosition() : nullptr;
+
+    SetTargetOwned(destination, position, std::move(temporary));
+}
+
+void TravelTarget::SetTargetOwned(TravelDestination* tDestination1, WorldPosition* wPosition1, std::shared_ptr<TemporaryTravelDestination> ownership) {
+    std::shared_ptr<TemporaryTravelDestination> previous = std::move(ownedDestination);
+    ownedDestination = std::move(ownership);
 
     wPosition = wPosition1;
     tDestination = tDestination1;

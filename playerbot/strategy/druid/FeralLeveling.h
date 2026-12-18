@@ -53,6 +53,47 @@ namespace druid
         }
     };
 
+    inline bool UseFeralRecovery(PlayerbotAI* ai, Player* bot)
+    {
+        if (ai->GetState() != BotState::BOT_STATE_NON_COMBAT || !UseFeralLeveling(ai, bot) ||
+            !ai->HasStrategy("dps feral pve", BotState::BOT_STATE_NON_COMBAT))
+            return false;
+        AiObjectContext* context = ai->GetAiObjectContext();
+        Unit* target = ai->GetUnit(AI_VALUE(ObjectGuid, "current target"));
+        return !target || !target->IsAlive() || IsLevelingTarget(bot, target);
+    }
+
+    // Block caster-form prerequisites too. Party buff actions can select
+    // nearby strangers even when the bot is solo.
+    template<class Base>
+    class StandardFeralBuff : public Base
+    {
+    public:
+        using Base::Base;
+
+        bool isUseful() override
+        {
+            return !UseFeralRecovery(this->ai, this->bot) && Base::isUseful();
+        }
+    };
+
+    struct FeralSelfBuff
+    {
+        const char* name;
+        const char* conflict;
+
+        bool Missing(PlayerbotAI* ai, Player* bot) const
+        {
+            return ai->HasSpell(name) && !ai->HasAura(name, bot) && (!conflict || !ai->HasAura(conflict, bot));
+        }
+    };
+
+    inline constexpr FeralSelfBuff feralSelfBuffs[] = {
+        { "mark of the wild", "gift of the wild" },
+        { "thorns", "fire shield" },
+        { "omen of clarity", nullptr }
+    };
+
     class FeralLevelingTrigger : public Trigger
     {
     public:
@@ -60,13 +101,18 @@ namespace druid
 
         bool IsActive() override
         {
-            if (!UseFeralLeveling(ai, bot))
-                return false;
             if (ai->GetState() == BotState::BOT_STATE_COMBAT)
-                return IsLevelingTarget(bot, ai->GetUnit(AI_VALUE(ObjectGuid, "current target")));
-
-            return !bot->IsInCombat() && ((bot->GetLevel() < 20 && bot->GetShapeshiftForm() == FORM_BEAR) ||
-                bot->GetHealthPercent() < sPlayerbotAIConfig.almostFullHealth);
+                return UseFeralLeveling(ai, bot) && IsLevelingTarget(bot, ai->GetUnit(AI_VALUE(ObjectGuid, "current target")));
+            if (!UseFeralRecovery(ai, bot) || bot->IsInCombat())
+                return false;
+            if (bot->GetHealthPercent() < sPlayerbotAIConfig.almostFullHealth ||
+                bot->GetShapeshiftForm() != (bot->GetLevel() < 20 ? FORM_NONE : FORM_CAT))
+                return true;
+            if (ai->HasStrategy("buff dps feral pve", BotState::BOT_STATE_NON_COMBAT))
+                for (auto const& buff : feralSelfBuffs)
+                    if (buff.Missing(ai, bot))
+                        return true;
+            return false;
         }
     };
 
@@ -130,14 +176,17 @@ namespace druid
                     return Cast("healing touch", bot, true);
                 case Step::Hot:
                     return Cast("rejuvenation", bot);
+                case Step::Buff:
+                    return Cast(buffName, bot);
                 default:
                     return false;
             }
         }
 
     private:
-        enum class Step { None, Caster, Wrath, Bear, Maul, Heal, Hot, Cat, Unstealth, Fire, Fury, Claw, Bite };
+        enum class Step { None, Caster, Wrath, Bear, Maul, Heal, Hot, Buff, Cat, Unstealth, Fire, Fury, Claw, Bite };
 
+        const char* buffName = nullptr;
         ObjectGuid approachTarget;
         time_t pullStarted = 0;
         bool usedFury = false;
@@ -201,55 +250,73 @@ namespace druid
             return CanUseFury(target) ? Step::Fury : Step::None;
         }
 
-        Step CatRecovery()
+        bool CanRecoverWith(const char* name, uint32 reserve, bool heal)
         {
-            if (bot->GetHealthPercent() >= sPlayerbotAIConfig.almostFullHealth)
-                return Step::None;
-            bool const direct = bot->GetHealthPercent() < sPlayerbotAIConfig.mediumHealth;
-            bool const hot = !ai->HasAura("rejuvenation", bot);
-            if (!direct && !hot)
-                return Step::None;
+            auto spell = KnownSpell(name);
+            if (!spell || bot->HasGCD(spell) || !AI_VALUE2(bool, "spell cast useful", name))
+                return false;
+            uint32 const cost = heal && ai->HasAura(16870, bot) ? 0 : Spell::CalculatePowerCost(spell, bot);
+            if (bot->GetPower(POWER_MANA) < reserve + cost)
+                return false;
+            SpellCastResult result = SPELL_CAST_OK;
+            return ai->CanCastSpell(name, bot, 0, nullptr, false, false, false, &result) ||
+                (bot->GetShapeshiftForm() != FORM_NONE &&
+                    (result == SPELL_FAILED_NOT_SHAPESHIFT || result == SPELL_FAILED_ONLY_SHAPESHIFT));
+        }
 
-            // Recheck after shifting. Clearcasting can expire, and there may
-            // be enough mana for Rejuvenation plus Cat Form but not Touch.
-            bool const shifted = bot->GetShapeshiftForm() != FORM_NONE;
-            auto form = KnownSpell("cat form");
-            uint32 const reserve = form && bot->GetHealthPercent() >= sPlayerbotAIConfig.lowHealth ?
-                Spell::CalculatePowerCost(form, bot) : 0;
-            auto usable = [&](const char* name) {
-                auto spell = KnownSpell(name);
-                return spell && (ai->HasAura(16870, bot) ||
-                    bot->GetPower(POWER_MANA) >= reserve + Spell::CalculatePowerCost(spell, bot)) &&
-                    (shifted || ai->CanCastSpell(name, bot, 0));
-            };
-            if (direct && usable("healing touch"))
-                return shifted ? Step::Caster : Step::Heal;
-            if (hot && usable("rejuvenation"))
-                return shifted ? Step::Caster : Step::Hot;
+        Step Recovery(bool cat)
+        {
+            if (!UseFeralRecovery(ai, bot) || bot->IsInCombat() || bot->IsNonMeleeSpellCasted(false) ||
+                bot->IsSitState() || bot->HasCharm() || bot->HasFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_SILENCED))
+                return Step::None;
+            auto const form = bot->GetShapeshiftForm();
+            if (form != FORM_NONE && form != FORM_CAT && form != FORM_BEAR && form != FORM_DIREBEAR)
+                return Step::None;
+            bool const shifted = form != FORM_NONE;
+            if (!cat && shifted)
+                return Step::Caster; // Open the next pull with Wrath.
+
+            // Recompute after every cast. Only an emergency heal may spend
+            // the next shift's mana, and Clearcasting can expire mid-sequence.
+            auto shift = KnownSpell(cat ? "cat form" : "bear form");
+            uint32 const reserve = shift ? Spell::CalculatePowerCost(shift, bot) : 0;
+            auto const hp = bot->GetHealthPercent();
+            if (hp < sPlayerbotAIConfig.almostFullHealth)
+            {
+                bool const urgent = hp < sPlayerbotAIConfig.lowHealth;
+                uint32 const keep = urgent ? 0 : reserve;
+                if (hp < sPlayerbotAIConfig.mediumHealth && CanRecoverWith("healing touch", keep, true))
+                    return shifted ? Step::Caster : Step::Heal;
+                if (!ai->HasAura("rejuvenation", bot) && CanRecoverWith("rejuvenation", keep, true))
+                    return shifted ? Step::Caster : Step::Hot;
+                if (urgent)
+                    return Step::None;
+            }
+            if (ai->HasStrategy("buff dps feral pve", BotState::BOT_STATE_NON_COMBAT))
+            {
+                for (auto const& buff : feralSelfBuffs)
+                {
+                    if (buff.Missing(ai, bot) && CanRecoverWith(buff.name, reserve, false))
+                    {
+                        buffName = buff.name;
+                        return shifted ? Step::Caster : Step::Buff;
+                    }
+                }
+            }
+            if (cat && form != FORM_CAT && CanRecoverWith("cat form", 0, false))
+                return shifted ? Step::Caster : Step::Cat;
             return Step::None;
         }
 
         Step Choose()
         {
             bool const cat = bot->GetLevel() >= 20;
+            if (ai->GetState() == BotState::BOT_STATE_NON_COMBAT)
+                return Recovery(cat);
             if (!UseFeralLeveling(ai, bot))
                 return Step::None;
 
             bool const bear = bot->GetShapeshiftForm() == FORM_BEAR;
-            if (ai->GetState() == BotState::BOT_STATE_NON_COMBAT)
-            {
-                if (bot->IsInCombat() || bot->IsNonMeleeSpellCasted(false))
-                    return Step::None;
-                if (cat)
-                    return CatRecovery();
-                if (bear)
-                    return Step::Caster;
-                if (bot->GetHealthPercent() >= sPlayerbotAIConfig.almostFullHealth)
-                    return Step::None;
-                if (bot->GetHealthPercent() < sPlayerbotAIConfig.mediumHealth && ai->CanCastSpell("healing touch", bot, 0))
-                    return Step::Heal;
-                return !ai->HasAura("rejuvenation", bot) && ai->CanCastSpell("rejuvenation", bot, 0) ? Step::Hot : Step::None;
-            }
 
             Unit* target = CurrentTarget();
             if (ai->GetState() != BotState::BOT_STATE_COMBAT || !IsLevelingTarget(bot, target))

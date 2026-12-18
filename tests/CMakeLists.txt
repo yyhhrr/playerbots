@@ -638,6 +638,13 @@ foreach(spell IN ITEMS wrath moonfire maul swipe "swipe (bear)" "faerie fire" "m
         message(FATAL_ERROR "Missing solo feral guard for ${spell}")
     endif()
 endforeach()
+foreach(spell IN ITEMS "mark of the wild" thorns "omen of clarity"
+        "mark of the wild on party" "thorns on party" "gift of the wild on party")
+    string(FIND "${druid_actions}" "creators[\"${spell}\"] = [](PlayerbotAI* ai) { return new StandardFeralBuff<" guarded)
+    if(guarded LESS 0)
+        message(FATAL_ERROR "Missing solo feral buff guard for ${spell}")
+    endif()
+endforeach()
 add_executable(feral_leveling_runtime_test feral_leveling_runtime_test.cpp)
 target_compile_definitions(feral_leveling_runtime_test PRIVATE MANGOSBOT_ZERO)
 target_include_directories(feral_leveling_runtime_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")

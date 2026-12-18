@@ -7,7 +7,9 @@
 using uint32 = unsigned;
 using ObjectGuid = unsigned;
 enum class BotState { BOT_STATE_COMBAT, BOT_STATE_NON_COMBAT };
-enum { FORM_NONE, FORM_BEAR, FORM_CAT, POWER_MANA, POWER_RAGE, POWER_ENERGY, CURRENT_MELEE_SPELL,
+enum SpellCastResult { SPELL_CAST_OK, SPELL_FAILED_NOT_SHAPESHIFT, SPELL_FAILED_ONLY_SHAPESHIFT };
+enum { UNIT_FIELD_FLAGS, UNIT_FLAG_SILENCED };
+enum { FORM_NONE, FORM_BEAR, FORM_CAT, FORM_DIREBEAR, FORM_TRAVEL, POWER_MANA, POWER_RAGE, POWER_ENERGY, CURRENT_MELEE_SPELL,
     UNIT_STAT_MELEE_ATTACKING, CAST_ANGLE_IN_FRONT, MOVE_RUN, DIST_CALC_COMBAT_REACH_WITH_MELEE };
 struct Config
 {
@@ -34,6 +36,7 @@ struct Player : Unit
     bool group = false, bg = false, dungeon = false, duel = false, mounted = false;
     bool bear = false, melee = false, combat = false, queued = false, facing = true;
     bool cat = false, learnedCat = true, primalFury = false;
+    bool sitting = false, travel = false, casting = false, gcd = false, silenced = false, charm = false;
     uint32 energy = 100, points = 0;
     float gap = 16;
     ObjectGuid combo = 1;
@@ -50,9 +53,13 @@ struct Player : Unit
     bool IsMounted() const { return mounted; }
     bool IsTaxiFlying() const { return false; }
     bool IsInCombat() const { return combat; }
-    int GetShapeshiftForm() const { return bear ? FORM_BEAR : cat ? FORM_CAT : FORM_NONE; }
+    int GetShapeshiftForm() const { return travel ? FORM_TRAVEL : bear ? FORM_BEAR : cat ? FORM_CAT : FORM_NONE; }
+    bool IsSitState() const { return sitting; }
+    bool HasCharm() const { return charm; }
+    bool HasFlag(int, int) const { return silenced; }
+    bool HasGCD(const struct SpellEntry*) const { return gcd; }
     uint32 GetHealthPercent() const { return hp; }
-    bool IsNonMeleeSpellCasted(bool) const { return false; }
+    bool IsNonMeleeSpellCasted(bool) const { return casting; }
     bool CanAttack(Unit*) const { return true; }
     bool CanReachWithMeleeAttack(Unit*) const { return melee; }
     bool HasSpell(uint32 id) const
@@ -74,7 +81,7 @@ struct Spell
 };
 struct Facade
 {
-    SpellEntry spells[11] = {{0}, {35}, {110}, {150}, {100}, {45}, {30}, {0}, {35}, {130}, {65}};
+    SpellEntry spells[14] = {{0}, {35}, {110}, {150}, {100}, {45}, {30}, {0}, {35}, {130}, {65}, {40}, {30}, {20}};
     SpellEntry const* LookupSpellInfo(uint32 id) { return &spells[id]; }
     bool IsInFront(Player* p, Unit*, uint32, int) { return p->facing; }
     void SetFacingTo(Player* p, Unit*) { p->facing = true; }
@@ -90,12 +97,25 @@ struct PlayerbotAI
     bool hot = false, blocked = false, knowsBear = true, knowsMaul = true;
     bool fire = false, bite = true, clear = false, prowl = false, pve = true, tank = false;
     AiObjectContext* GetAiObjectContext() { return nullptr; }
-    bool HasStrategy(std::string name, BotState) const { return name == "dps feral pve" ? pve : tank; }
+    bool buffs = true, mark = true, thorns = true, omen = true, gift = false, shield = false, knowsOmen = false;
+    bool HasStrategy(std::string name, BotState) const
+    {
+        return name == "dps feral pve" ? pve : name == "buff dps feral pve" ? buffs : tank;
+    }
+    bool HasSpell(std::string name) const { return Value("spell id", name) != 0; }
     std::vector<std::string> casts;
     Unit* GetUnit(int) { return &enemy; }
     BotState GetState() const { return state; }
     void RemoveShapeshift() { player.bear = player.cat = false; }
-    bool HasAura(std::string name, Unit*) const { return name == "prowl" ? prowl : name == "rejuvenation" && hot; }
+    bool HasAura(std::string name, Unit*) const
+    {
+        if (name == "mark of the wild") return mark;
+        if (name == "gift of the wild") return gift;
+        if (name == "thorns") return thorns;
+        if (name == "fire shield") return shield;
+        if (name == "omen of clarity") return omen;
+        return name == "prowl" ? prowl : name == "rejuvenation" && hot;
+    }
     bool HasAura(uint32 id, Unit*) const { return id == 16870 && clear; }
     void StopMoving() { player.moving = false; }
     uint32 Value(std::string key, std::string spell) const
@@ -111,9 +131,13 @@ struct PlayerbotAI
         if (spell == "ferocious bite" && bite) return 8;
         if (spell == "healing touch") return 9;
         if (spell == "rejuvenation") return 10;
+        if (spell == "mark of the wild") return 11;
+        if (spell == "thorns") return 12;
+        if (spell == "omen of clarity" && knowsOmen) return 13;
         return 0;
     }
-    bool CanCastSpell(std::string spell, Unit*, int, void* = nullptr, bool = false) const
+    bool CanCastSpell(std::string spell, Unit*, int, void* = nullptr, bool = false,
+        bool = false, bool = false, SpellCastResult* result = nullptr) const
     {
         if (blocked) return false;
         if (spell == "bear form") return knowsBear && player.mana >= sServerFacade.spells[2].cost;
@@ -122,6 +146,7 @@ struct PlayerbotAI
         if (!id) return false;
         if (id >= 5 && id <= 8)
             return player.cat && (clear || player.energy >= sServerFacade.spells[id].cost);
+        if (result && (player.bear || player.cat)) *result = SPELL_FAILED_NOT_SHAPESHIFT;
         return !player.bear && !player.cat && (clear || player.mana >= sServerFacade.spells[id].cost);
     }
     bool CastSpell(std::string spell, Unit* target, void*, bool, uint32* duration)
@@ -140,6 +165,14 @@ struct PlayerbotAI
         if ((spell == "claw" || spell == "ferocious bite" || spell == "tiger's fury") && !clear)
             player.energy -= sServerFacade.spells[Value("spell id", spell)].cost;
         if (spell == "rejuvenation") hot = true;
+        if (spell == "mark of the wild") mark = true;
+        if (spell == "thorns") thorns = true;
+        if (spell == "omen of clarity") omen = true;
+        if (state == BotState::BOT_STATE_NON_COMBAT)
+        {
+            if (!clear || (spell != "healing touch" && spell != "rejuvenation"))
+                player.mana -= sServerFacade.spells[Value("spell id", spell)].cost;
+        }
         *duration = 2000;
         return true;
     }
@@ -191,8 +224,97 @@ static void Check(bool ok, const char* message)
     if (!ok) { std::cerr << message << '\n'; std::exit(EXIT_FAILURE); }
 }
 
+static void CheckRecovery()
+{
+    PlayerbotAI ai;
+    Player& p = ai.player;
+    ai.state = BotState::BOT_STATE_NON_COMBAT;
+    ai.enemy.alive = false;
+    ai::druid::FeralLevelingTrigger trigger(&ai);
+    ai::druid::FeralLevelingAction action(&ai);
+    ai::druid::StandardFeralBuff<OldAttack> legacy(&ai, "thorns");
+    Event event;
+    auto tick = [&]() { return trigger.IsActive() && action.isUseful() && action.Execute(event); };
+
+    p.level = 19;
+    p.bear = true;
+    ai.mark = ai.thorns = ai.omen = false;
+    p.mana = 180;
+    Check(tick() && !p.bear && !legacy.isUseful(), "leave bear even with a dead target selected");
+    Check(tick() && ai.mark && tick() && ai.thorns && p.mana == 110 && !tick(), "keep bear mana and stay caster");
+    ai.mark = false;
+    p.mana = 149;
+    Check(!tick() && !legacy.isUseful(), "no fallback below bear reserve");
+
+    p.level = 20;
+    p.cat = true;
+    p.mana = 139;
+    ai.clear = true;
+    Check(!tick() && p.cat && !legacy.isUseful(), "clearcasting cannot fund a buff");
+    ai.clear = false;
+    p.mana = 140;
+    for (bool* skip : {&p.sitting, &p.casting, &p.travel, &p.gcd, &p.combat, &ai.blocked, &p.silenced, &p.charm})
+    {
+        *skip = true;
+        Check(!tick() && p.cat && !legacy.isUseful(), "no premature unshift");
+        *skip = false;
+    }
+    ai.buffs = false;
+    Check(!trigger.IsActive() && !action.isUseful(), "honor disabled buff strategy");
+    ai.buffs = true;
+    Check(tick() && !p.cat && tick() && ai.mark && tick() && p.cat && !tick() && !p.mana,
+        "full health mark at exact reserve followed by cat");
+    p.cat = false;
+    p.bear = true;
+    p.mana = 100;
+    Check(tick() && !p.bear && tick() && p.cat, "return to cat from bear after learning cat form");
+    p.mana = 400;
+    ai.mark = ai.thorns = false;
+    ai.gift = ai.shield = true;
+    Check(!trigger.IsActive() && !action.isUseful(), "respect conflicts and untrained Omen");
+    ai.gift = ai.shield = false;
+    for (bool* excluded : {&p.group, &p.bg, &p.dungeon, &p.duel, &p.mounted, &ai.tank})
+    {
+        Check(action.isUseful(), "pending buff");
+        *excluded = true;
+        Check(!action.Execute(event) && legacy.isUseful() && p.cat, "give back group and non-leveling buffs");
+        *excluded = false;
+    }
+    ai.enemy.alive = ai.enemy.controlled = true;
+    Check(!tick() && legacy.isUseful(), "player-controlled target");
+    ai.enemy.controlled = false;
+    p.level = 54;
+    ai.knowsOmen = true;
+    p.mana = 320;
+    p.hp = 60;
+    ai.casts.clear();
+    Check(tick() && !p.cat && tick() && ai.casts.back() == "healing touch", "heal before buffs");
+    p.hp = 100;
+    Check(tick() && tick() && tick() && tick() && p.cat && !p.mana && !tick(), "one shift for all missing buffs");
+    Check(ai.casts == std::vector<std::string>{"healing touch", "mark of the wild", "thorns",
+        "omen of clarity", "cat form"}, "heal, mark, thorns, trained Omen, cat");
+    ai.omen = false;
+    p.mana = 120;
+    Check(tick() && !p.cat, "prepare Omen");
+    p.combat = true;
+    Check(!action.Execute(event) && !ai.omen, "combat interrupted buff sequence");
+    p.combat = false;
+    Check(tick() && ai.omen && tick() && p.cat, "resume after combat");
+    p.hp = 80;
+    p.mana = 100;
+    ai.clear = true;
+    Check(tick() && !p.cat, "prepare free heal");
+    ai.clear = false;
+    Check(tick() && p.cat && !ai.hot && !tick(), "reserve survives expired Clearcasting");
+    p.hp = 45;
+    p.mana = 130;
+    ai.mark = false;
+    Check(tick() && tick() && !p.mana && !tick() && !ai.mark, "emergency heal can use reserve");
+}
+
 int main()
 {
+    CheckRecovery();
     PlayerbotAI ai;
     Player& p = ai.player;
     ai::druid::FeralLevelingTrigger trigger(&ai);
@@ -267,6 +389,7 @@ int main()
     Check(!action.isUseful(), "no recovery before combat ends");
     p.combat = false;
     Check(action.Execute(event) && !p.bear, "leave bear");
+    p.mana = 305;
     p.hp = 69;
     Check(action.Execute(event) && ai.casts.back() == "healing touch", "direct heal");
     p.hp = 70;

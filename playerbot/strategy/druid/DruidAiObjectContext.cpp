@@ -251,6 +251,7 @@ namespace ai
 
 #ifndef MANGOSBOT_ZERO
         template<class Base> using StandardFeralAction = Base;
+        template<class Base> using StandardFeralBuff = Base;
 #endif
         class AiObjectContextInternal : public NamedObjectContext<Action>
         {
@@ -302,8 +303,8 @@ namespace ai
                 creators["rip"] = [](PlayerbotAI* ai) { return new StandardFeralAction<CastRipAction>(ai); };
                 creators["cower"] = [](PlayerbotAI* ai) { return new CastCowerAction(ai); };
                 creators["survival instincts"] = [](PlayerbotAI* ai) { return new CastSurvivalInstinctsAction(ai); };
-                creators["thorns"] = [](PlayerbotAI* ai) { return new CastThornsAction(ai); };
-                creators["thorns on party"] = [](PlayerbotAI* ai) { return new CastThornsOnPartyAction(ai); };
+                creators["thorns"] = [](PlayerbotAI* ai) { return new StandardFeralBuff<CastThornsAction>(ai); };
+                creators["thorns on party"] = [](PlayerbotAI* ai) { return new StandardFeralBuff<CastThornsOnPartyAction>(ai); };
                 creators["cure poison"] = [](PlayerbotAI* ai) { return new CastCurePoisonAction(ai); };
                 creators["cure poison on party"] = [](PlayerbotAI* ai) { return new CastCurePoisonOnPartyAction(ai); };
                 creators["abolish poison"] = [](PlayerbotAI* ai) { return new CastAbolishPoisonAction(ai); };
@@ -312,9 +313,9 @@ namespace ai
                 creators["remove curse on party"] = [](PlayerbotAI* ai) { return new CastRemoveCurseOnPartyAction(ai); };
                 creators["berserk"] = [](PlayerbotAI* ai) { return new CastBerserkAction(ai); };
                 creators["tiger's fury"] = [](PlayerbotAI* ai) { return new StandardFeralAction<CastTigersFuryAction>(ai); };
-                creators["mark of the wild"] = [](PlayerbotAI* ai) { return new CastMarkOfTheWildAction(ai); };
-                creators["mark of the wild on party"] = [](PlayerbotAI* ai) { return new CastMarkOfTheWildOnPartyAction(ai); };
-                creators["gift of the wild on party"] = [](PlayerbotAI* ai) { return new CastGiftOfTheWildOnPartyAction(ai); };
+                creators["mark of the wild"] = [](PlayerbotAI* ai) { return new StandardFeralBuff<CastMarkOfTheWildAction>(ai); };
+                creators["mark of the wild on party"] = [](PlayerbotAI* ai) { return new StandardFeralBuff<CastMarkOfTheWildOnPartyAction>(ai); };
+                creators["gift of the wild on party"] = [](PlayerbotAI* ai) { return new StandardFeralBuff<CastGiftOfTheWildOnPartyAction>(ai); };
                 creators["regrowth"] = [](PlayerbotAI* ai) { return new CastRegrowthAction(ai); };
                 creators["swiftmend"] = [](PlayerbotAI* ai) { return new CastSwiftmendAction(ai); };
                 creators["rejuvenation"] = [](PlayerbotAI* ai) { return new CastRejuvenationAction(ai); };
@@ -331,7 +332,7 @@ namespace ai
                 creators["innervate"] = [](PlayerbotAI* ai) { return new CastInnervateAction(ai); };
                 creators["tranquility"] = [](PlayerbotAI* ai) { return new CastTranquilityAction(ai); };
                 creators["bash on enemy healer"] = [](PlayerbotAI* ai) { return new CastBashOnEnemyHealerAction(ai); };
-                creators["omen of clarity"] = [](PlayerbotAI* ai) { return new CastOmenOfClarityAction(ai); };
+                creators["omen of clarity"] = [](PlayerbotAI* ai) { return new StandardFeralBuff<CastOmenOfClarityAction>(ai); };
                 creators["nature's swiftness"] = [](PlayerbotAI* ai) { return new CastNaturesSwiftnessAction(ai); };
                 creators["dash"] = [](PlayerbotAI* ai) { return new CastDashAction(ai); };
                 creators["shred"] = [](PlayerbotAI* ai) { return new StandardFeralAction<CastShredAction>(ai); };

@@ -780,6 +780,9 @@ AiPlayerbot.PremadeSpecProb.9.11 = 71
 AiPlayerbot.PremadeSpecLink.9.11.60 = 35000231122-001-5052005102005141
 
 # Druid
+# Temporary build for automatic feral bots at levels 10-59. Leave empty to disable.
+# Their saved final spec stays unchanged and is applied at level 60.
+AiPlayerbot.FeralLevelingSpec = 014005301-5050021323022151-05
 AiPlayerbot.PremadeSpecName.11.0 = pve dps feral
 AiPlayerbot.PremadeSpecLink.11.0.60 = 014005301-5500021323202151-05
 AiPlayerbot.PremadeSpecName.11.1 = pve dps feral (dps/tank hybrid)

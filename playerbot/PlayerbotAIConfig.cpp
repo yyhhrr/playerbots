@@ -8,6 +8,9 @@
 #include "World/WorldState.h"
 #include "playerbot/PlayerbotHelpMgr.h"
 #include "playerbot/strategy/actions/CheatAction.h"
+#ifdef MANGOSBOT_ZERO
+#include "playerbot/strategy/druid/FeralLevelingTalents.h"
+#endif
 
 #include "playerbot/TravelMgr.h"
 
@@ -1491,6 +1494,19 @@ void PlayerbotAIConfig::LoadTalentSpecs()
             }
         }
     }
+
+#ifdef MANGOSBOT_ZERO
+    std::string const feralLink = config.GetStringDefault("AiPlayerbot.FeralLevelingSpec", "");
+    feralLevelingTalents.clear();
+    if (!feralLink.empty())
+    {
+        std::ostringstream errors;
+        feralLevelingTalents = ai::druid::BuildFeralLevelingTalents(classSpecs[CLASS_DRUID].baseSpec, feralLink, errors);
+        if (feralLevelingTalents.empty())
+            sLog.outErrorDb("Invalid AiPlayerbot.FeralLevelingSpec (%s), using normal talent paths. %s",
+                feralLink.c_str(), errors.str().c_str());
+    }
+#endif
 
     if (classSpecs[1].talentPath.empty())
         sLog.outErrorDb("No premade specs found!!");

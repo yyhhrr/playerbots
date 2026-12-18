@@ -125,12 +125,12 @@ bool ChangeTalentsAction::Execute(Event& event)
         out.str("");
         out.clear();
 
-        uint32 specId = sRandomPlayerbotMgr.GetValue(bot->GetGUIDLow(), "specNo") - 1;
+        uint32 const specNo = sRandomPlayerbotMgr.GetValue(bot->GetGUIDLow(), "specNo");
         std::string specName = "";
-        TalentPath* specPath;
-        if (specId)
+        if (specNo)
         {
-            specPath = getPremadePath(bot->getClass(), specId);
+            uint32 const specId = specNo - 1;
+            TalentPath* specPath = getPremadePath(bot->getClass(), specId);
 
             if (!specPath)
             {
@@ -140,7 +140,17 @@ bool ChangeTalentsAction::Execute(Event& event)
 
 
             if (specPath->id == specId)
+            {
                 specName = specPath->name;
+#ifdef MANGOSBOT_ZERO
+                auto& leveling = sPlayerbotAIConfig.feralLevelingTalents;
+                uint32 const points = bot->CalculateTalentsPoints();
+                if (cls == CLASS_DRUID && bot->GetLevel() < 60 && points && points < leveling.size() &&
+                    specPath->talentSpec.back().highestTree() == 1 &&
+                    botSpec.GetTalentLink() == leveling[points].GetTalentLink())
+                    specName = "Feral leveling (60: " + specName + ")";
+#endif
+            }
         }
 
         out << "My current talent spec is: " << "|h|cffffffff";
@@ -252,6 +262,36 @@ TalentPath* ChangeTalentsAction::PickPremadePath(std::vector<TalentPath*> paths,
     return paths[0];
 }
 
+#ifdef MANGOSBOT_ZERO
+bool ChangeTalentsAction::ApplyFeralTalents(Player* bot, uint32 specNo, std::ostringstream& out)
+{
+    auto const& leveling = sPlayerbotAIConfig.feralLevelingTalents;
+    if (!specNo || bot->getClass() != CLASS_DRUID || bot->GetLevel() < 10 || leveling.empty() ||
+        !bot->GetSession() || bot->GetSession()->GetRemoteAddress() != "disconnected/bot")
+        return false;
+
+    // specNo is one-based and always identifies the final build. Reject the
+    // generic fallback to path zero if the recorded path no longer exists.
+    TalentPath* path = getPremadePath(CLASS_DRUID, specNo - 1);
+    if (!path || uint32(path->id + 1) != specNo || path->talentSpec.empty() ||
+        path->talentSpec.back().highestTree() != 1)
+        return false;
+
+    uint32 const budget = bot->CalculateTalentsPoints();
+    if (!budget)
+        return false;
+    bool const levelingNow = bot->GetLevel() < 60;
+    TalentSpec selected = levelingNow ? leveling[std::min<size_t>(budget, leveling.size() - 1)] :
+        *GetBestPremadeSpec(bot, path->id);
+    selected.CropTalents(bot);
+    selected.ApplyTalents(bot, &out);
+    if (bot->GetPlayerbotAI())
+        bot->GetPlayerbotAI()->UpdateTalentSpec();
+    out << (levelingNow ? "Feral leveling" : path->name) << " (" << selected.formatSpec(CLASS_DRUID) << ")";
+    return true;
+}
+#endif
+
 bool ChangeTalentsAction::AutoSelectTalents(Player* bot, std::ostringstream* out, BotRoles role)
 {
     //Does the bot have talentpoints?
@@ -269,6 +309,11 @@ bool ChangeTalentsAction::AutoSelectTalents(Player* bot, std::ostringstream* out
     //Continue the current spec
     if (specNo > 0)
     {
+#ifdef MANGOSBOT_ZERO
+        // Never match the temporary allocation against the permanent builds.
+        if (ApplyFeralTalents(bot, specNo, *out))
+            return true;
+#endif
         TalentSpec newSpec = *GetBestPremadeSpec(bot, specId);
         newSpec.CropTalents(bot);
         newSpec.ApplyTalents(bot, out);
@@ -290,6 +335,11 @@ bool ChangeTalentsAction::AutoSelectTalents(Player* bot, std::ostringstream* out
         {
             *out << "Upgrading saved spec " << "|h|cffffffff" << ChatHelper::formatClass(bot, newSpec.highestTree()) << " (" << newSpec.formatSpec(cls) << ")";
         }
+#ifdef MANGOSBOT_ZERO
+        // A manually supplied link is an explicit override, not a random preset.
+        if (cls == CLASS_DRUID && newSpec.highestTree() == 1 && !sPlayerbotAIConfig.feralLevelingTalents.empty())
+            return true;
+#endif
     }
 
     //Spec was not found or not sufficient
@@ -357,6 +407,13 @@ bool ChangeTalentsAction::AutoSelectTalents(Player* bot, std::ostringstream* out
         else
         {
             specId = PickPremadePath(paths, sRandomPlayerbotMgr.IsRandomBot(bot))->id;
+#ifdef MANGOSBOT_ZERO
+            if (ApplyFeralTalents(bot, specId + 1, *out))
+            {
+                sRandomPlayerbotMgr.SetValue(bot->GetGUIDLow(), "specNo", specId + 1);
+                return true;
+            }
+#endif
             TalentSpec newSpec = *GetBestPremadeSpec(bot, specId);
             specLink = newSpec.GetTalentLink();
             newSpec.CropTalents(bot);

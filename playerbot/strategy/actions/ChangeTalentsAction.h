@@ -16,6 +16,9 @@ namespace ai
     public:
         virtual bool Execute(Event& event) override;
         static bool AutoSelectTalents(Player* bot, std::ostringstream* out, BotRoles role = BotRoles::BOT_ROLE_NONE);
+#ifdef MANGOSBOT_ZERO
+        static bool ApplyFeralTalents(Player* bot, uint32 specNo, std::ostringstream& out);
+#endif
     private:
         static std::vector<TalentPath*> getPremadePaths(uint8 cls, std::string findName, BotRoles role = BotRoles::BOT_ROLE_NONE);
         static std::vector<TalentPath*> getPremadePaths(Player* bot, TalentSpec* oldSpec);

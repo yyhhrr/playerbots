@@ -490,6 +490,17 @@ void PlayerbotHolder::OnBotLogin(Player * const bot)
         }
     }
 
+#ifdef MANGOSBOT_ZERO
+    // Existing bots may already have spent every point before this build
+    // was enabled. Reconcile their saved path before choosing strategies.
+    if (bot->getClass() == CLASS_DRUID && bot->GetLevel() >= 10 && bot->GetLevel() < 60 &&
+        !ai->IsRealPlayer() && !ai->HasRealPlayerMaster() && !bot->GetFreeTalentPoints() &&
+        (sPlayerbotAIConfig.autoPickTalents != "no" || sRandomPlayerbotMgr.IsRandomBot(bot)))
+    {
+        std::ostringstream out;
+        ChangeTalentsAction::ApplyFeralTalents(bot, sRandomPlayerbotMgr.GetValue(bot, "specNo"), out);
+    }
+#endif
     ai->ResetStrategies();
 
     if (master && !master->IsTaxiFlying())

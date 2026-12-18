@@ -1,19 +1,28 @@
 #include <cstdlib>
+#include <ctime>
 #include <iostream>
 #include <string>
 #include <vector>
 
 using uint32 = unsigned;
+using ObjectGuid = unsigned;
 enum class BotState { BOT_STATE_COMBAT, BOT_STATE_NON_COMBAT };
-enum { FORM_BEAR = 1, POWER_MANA, POWER_RAGE, CURRENT_MELEE_SPELL, UNIT_STAT_MELEE_ATTACKING, CAST_ANGLE_IN_FRONT };
+enum { FORM_NONE, FORM_BEAR, FORM_CAT, POWER_MANA, POWER_RAGE, POWER_ENERGY, CURRENT_MELEE_SPELL,
+    UNIT_STAT_MELEE_ATTACKING, CAST_ANGLE_IN_FRONT, MOVE_RUN, DIST_CALC_COMBAT_REACH_WITH_MELEE };
 struct Config
 {
-    uint32 mediumHealth = 70, almostFullHealth = 90, reactDelay = 100, globalCoolDown = 1500, sightDistance = 60;
+    uint32 lowHealth = 50, mediumHealth = 70, almostFullHealth = 90, reactDelay = 100, globalCoolDown = 1500, sightDistance = 60;
 } sPlayerbotAIConfig;
 
 struct Unit
 {
     bool creature = true, controlled = false, alive = true;
+    bool moving = false;
+    Unit* victim = nullptr;
+    Unit* GetVictim() { return victim; }
+    ObjectGuid guid = 1;
+    ObjectGuid GetObjectGuid() const { return guid; }
+    float GetSpeed(int) const { return 7.0f; }
     bool IsCreature() const { return creature; }
     bool IsPlayerControlled() const { return controlled; }
     bool IsAlive() const { return alive; }
@@ -23,8 +32,15 @@ struct Player : Unit
 {
     uint32 level = 10, mana = 300, rage = 0, hp = 100;
     bool group = false, bg = false, dungeon = false, duel = false, mounted = false;
-    bool bear = false, melee = false, combat = false, queued = false, moving = false, facing = true;
-    Unit* victim = nullptr;
+    bool bear = false, melee = false, combat = false, queued = false, facing = true;
+    bool cat = false, learnedCat = true, primalFury = false;
+    uint32 energy = 100, points = 0;
+    float gap = 16;
+    ObjectGuid combo = 1;
+    ObjectGuid GetComboTargetGuid() const { return combo; }
+    uint32 GetComboPoints() const { return points; }
+    uint32 GetMapId() const { return dungeon ? 33 : 1; }
+    float GetDistance(Unit*, bool, int) const { return gap; }
     uint32 GetLevel() const { return level; }
     bool IsInWorld() const { return true; }
     bool GetGroup() const { return group; }
@@ -34,17 +50,22 @@ struct Player : Unit
     bool IsMounted() const { return mounted; }
     bool IsTaxiFlying() const { return false; }
     bool IsInCombat() const { return combat; }
-    int GetShapeshiftForm() const { return bear ? FORM_BEAR : 0; }
+    int GetShapeshiftForm() const { return bear ? FORM_BEAR : cat ? FORM_CAT : FORM_NONE; }
     uint32 GetHealthPercent() const { return hp; }
     bool IsNonMeleeSpellCasted(bool) const { return false; }
     bool CanAttack(Unit*) const { return true; }
     bool CanReachWithMeleeAttack(Unit*) const { return melee; }
-    bool HasSpell(uint32 id) const { return id == 768 ? level >= 20 : id != 0; }
-    uint32 GetPower(int power) const { return power == POWER_MANA ? mana : rage; }
+    bool HasSpell(uint32 id) const
+    {
+        if (id == 16961 || id == 16958) return primalFury;
+        return id == 768 ? learnedCat && level >= 20 : id != 0;
+    }
+    uint32 GetPower(int power) const { return power == POWER_MANA ? mana : power == POWER_ENERGY ? energy : rage; }
+    uint32 GetMaxPower(int) const { return 100; }
     bool GetCurrentSpell(int) const { return queued; }
-    Unit* GetVictim() { return victim; }
     bool hasUnitState(int) const { return victim != nullptr; }
 };
+#include "feral_spec.inc"
 
 struct SpellEntry { uint32 cost; };
 struct Spell
@@ -53,24 +74,29 @@ struct Spell
 };
 struct Facade
 {
-    SpellEntry spells[4] = {{0}, {35}, {110}, {150}};
+    SpellEntry spells[11] = {{0}, {35}, {110}, {150}, {100}, {45}, {30}, {0}, {35}, {130}, {65}};
     SpellEntry const* LookupSpellInfo(uint32 id) { return &spells[id]; }
     bool IsInFront(Player* p, Unit*, uint32, int) { return p->facing; }
     void SetFacingTo(Player* p, Unit*) { p->facing = true; }
-    bool isMoving(Player* p) { return p->moving; }
+    bool isMoving(Unit* p) { return p->moving; }
 } sServerFacade;
 
+struct AiObjectContext {};
 struct PlayerbotAI
 {
     Player player;
     Unit enemy;
     BotState state = BotState::BOT_STATE_COMBAT;
     bool hot = false, blocked = false, knowsBear = true, knowsMaul = true;
+    bool fire = false, bite = true, clear = false, prowl = false, pve = true, tank = false;
+    AiObjectContext* GetAiObjectContext() { return nullptr; }
+    bool HasStrategy(std::string name, BotState) const { return name == "dps feral pve" ? pve : tank; }
     std::vector<std::string> casts;
     Unit* GetUnit(int) { return &enemy; }
     BotState GetState() const { return state; }
-    void RemoveShapeshift() { player.bear = false; }
-    bool HasAura(std::string name, Player*) const { return name == "rejuvenation" && hot; }
+    void RemoveShapeshift() { player.bear = player.cat = false; }
+    bool HasAura(std::string name, Unit*) const { return name == "prowl" ? prowl : name == "rejuvenation" && hot; }
+    bool HasAura(uint32 id, Unit*) const { return id == 16870 && clear; }
     void StopMoving() { player.moving = false; }
     uint32 Value(std::string key, std::string spell) const
     {
@@ -78,22 +104,41 @@ struct PlayerbotAI
         if (spell == "wrath") return 1;
         if (spell == "bear form" && knowsBear) return 2;
         if (spell == "maul" && knowsMaul) return 3;
+        if (spell == "cat form") return 4;
+        if (spell == "claw") return 5;
+        if (spell == "tiger's fury") return 6;
+        if (spell == "faerie fire (feral)" && fire) return 7;
+        if (spell == "ferocious bite" && bite) return 8;
+        if (spell == "healing touch") return 9;
+        if (spell == "rejuvenation") return 10;
         return 0;
     }
-    bool CanCastSpell(std::string spell, Unit*, int) const
+    bool CanCastSpell(std::string spell, Unit*, int, void* = nullptr, bool = false) const
     {
         if (blocked) return false;
         if (spell == "bear form") return knowsBear && player.mana >= sServerFacade.spells[2].cost;
         if (spell == "maul") return knowsMaul && player.bear;
-        return !player.bear;
+        uint32 id = Value("spell id", spell);
+        if (!id) return false;
+        if (id >= 5 && id <= 8)
+            return player.cat && (clear || player.energy >= sServerFacade.spells[id].cost);
+        return !player.bear && !player.cat && (clear || player.mana >= sServerFacade.spells[id].cost);
     }
     bool CastSpell(std::string spell, Unit* target, void*, bool, uint32* duration)
     {
-        if (target != ((spell == "wrath" || spell == "maul") ? &enemy : &player)) return false;
+        bool hostile = spell == "wrath" || spell == "maul" || spell == "claw" ||
+            spell == "ferocious bite" || spell == "faerie fire (feral)";
+        if (target != (hostile ? &enemy : &player)) return false;
         casts.push_back(spell);
         if (spell == "wrath") player.mana -= sServerFacade.spells[1].cost;
         if (spell == "bear form") player.bear = true;
         if (spell == "maul") player.queued = true;
+        if (spell == "cat form") player.cat = true;
+        if (spell == "faerie fire (feral)") player.combat = true;
+        if (spell == "claw" && player.points < 5) ++player.points;
+        if (spell == "ferocious bite") player.points = 0;
+        if ((spell == "claw" || spell == "ferocious bite" || spell == "tiger's fury") && !clear)
+            player.energy -= sServerFacade.spells[Value("spell id", spell)].cost;
         if (spell == "rejuvenation") hot = true;
         *duration = 2000;
         return true;
@@ -128,6 +173,13 @@ struct Action
 #define AI_VALUE(type, key) 0
 #define AI_VALUE2(type, key, name) ai->Value(key, name)
 #include "feral_leveling.inc"
+struct OldAttack : Action
+{
+    using Action::Action;
+    bool isUseful() override { return true; }
+    NextAction** getPrerequisites() override { return nullptr; }
+    bool Execute(Event&) override { return true; }
+};
 namespace ai
 {
     using BuffTrigger = Trigger;
@@ -146,6 +198,8 @@ int main()
     ai::druid::FeralLevelingTrigger trigger(&ai);
     ai::druid::FeralLevelingAction action(&ai);
     ai::CatFormTrigger cat(&ai);
+    ai::druid::StandardFeralAction<OldAttack> oldWrath(&ai, "wrath"), oldMoonfire(&ai, "moonfire"),
+        oldMaul(&ai, "maul"), oldSwipe(&ai, "swipe (bear)");
     Event event;
     auto prerequisite = [&]() {
         NextAction** list = action.getPrerequisites();
@@ -155,24 +209,30 @@ int main()
         delete[] list;
         return name;
     };
-    for (uint32 level : {9u, 10u, 19u, 20u, 60u})
+    for (uint32 level : {9u, 10u, 19u, 20u, 60u, 61u})
     {
         p.level = level;
-        Check(trigger.IsActive() == (level >= 10 && level < 20), "level gate");
+        bool const active = level >= 10 && level <= 60;
+        Check(trigger.IsActive() == active && oldWrath.isUseful() == !active, "level gate and isolation");
     }
     p.level = 14;
-    for (bool* excluded : {&p.bg, &p.group, &p.dungeon, &p.duel, &p.mounted})
+    for (bool* excluded : {&p.bg, &p.group, &p.dungeon, &p.duel, &p.mounted, &ai.tank})
     {
-        Check(action.isUseful(), "queued solo action");
+        Check(action.isUseful() && !oldWrath.isUseful(), "queued solo action");
         *excluded = true;
-        Check(!trigger.IsActive() && !action.Execute(event), "scope changed before execution");
+        Check(!trigger.IsActive() && !action.Execute(event) && oldWrath.isUseful() && oldMaul.isUseful(),
+            "scope changed before execution");
         *excluded = false;
     }
+    ai.pve = false;
+    Check(!trigger.IsActive() && !action.isUseful() && oldWrath.isUseful() && oldMoonfire.isUseful(),
+        "other druid specs retain their spells below 20");
+    ai.pve = true;
     ai.enemy.controlled = true;
-    Check(!action.isUseful(), "player pet");
+    Check(!trigger.IsActive() && !action.isUseful() && oldMaul.isUseful(), "player pet");
     ai.enemy.controlled = false;
     ai.enemy.creature = false;
-    Check(!action.isUseful(), "enemy player");
+    Check(!trigger.IsActive() && !action.isUseful() && oldMoonfire.isUseful(), "enemy player");
     ai.enemy.creature = true;
     Check(prerequisite() == "reach spell::wrath::current target", "use Wrath range");
     p.moving = true;
@@ -183,16 +243,19 @@ int main()
     Check(action.Execute(event) && action.duration == 2000, "first Wrath");
     p.combat = true;
     Check(action.Execute(event) && p.mana == 110 && !action.isUseful(), "preserve bear mana");
+    Check(!oldWrath.isUseful() && !oldMoonfire.isUseful(), "legacy casts cannot spend the shift reserve");
     p.mana = 200;
     Check(!prerequisite().empty(), "ranged decision");
     p.melee = true;
     Check(action.Execute(event) && p.bear, "target arrived during approach");
     p.rage = 149;
     Check(!action.isUseful() && !cat.IsActive(), "keep bear form while waiting for rage");
+    Check(!oldMaul.isUseful() && !oldSwipe.isUseful() && !oldMoonfire.isUseful(), "isolate rage wait");
     p.rage = 150;
     Check(prerequisite() == "melee", "start swings before Maul");
     p.victim = &ai.enemy;
     Check(prerequisite().empty() && action.Execute(event) && !action.isUseful(), "queue once at 15 rage");
+    Check(p.queued && !oldMaul.isUseful() && !oldSwipe.isUseful(), "protect queued Maul");
     p.queued = false;
     sServerFacade.spells[3].cost = 100;
     p.rage = 100;
@@ -213,12 +276,116 @@ int main()
     Check(!trigger.IsActive() && !action.isUseful(), "ready to pull");
     ai.state = BotState::BOT_STATE_COMBAT;
     ai.blocked = true;
-    Check(!action.Execute(event), "respect native spell failure");
+    Check(!action.Execute(event) && !oldWrath.isUseful() && !oldMoonfire.isUseful(),
+        "failed Wrath cannot fall back to legacy spells");
     ai.blocked = false;
     ai.knowsBear = false;
     Check(!action.isUseful(), "unlearned form");
     ai.knowsBear = true;
     p.level = 20;
-    Check(!action.Execute(event) && cat.IsActive(), "hand off to cat at level 20");
+    ai::druid::StandardFeralAction<OldAttack> old(&ai, "rip");
+    p.primalFury = true;
+    p.learnedCat = false;
+    Check(!trigger.IsActive() && DefaultFeralTank(&p) && old.isUseful(), "cat form not trained");
+    p.learnedCat = true;
+    Check(PreferSoloFeralCat(&p) && !DefaultFeralTank(&p), "solo cat despite Primal Fury");
+    for (bool* excluded : {&p.bg, &p.group, &p.dungeon, &p.duel, &p.mounted, &ai.tank})
+    {
+        Check(action.isUseful() && !old.isUseful(), "solo queue and isolation");
+        *excluded = true;
+        Check(!trigger.IsActive() && !action.Execute(event) && old.isUseful(), "release old strategy immediately");
+        if (excluded != &p.mounted && excluded != &ai.tank)
+            Check(DefaultFeralTank(&p), "retain initial tank spec outside solo");
+        *excluded = false;
+    }
+    ai.pve = false;
+    Check(!action.isUseful() && old.isUseful(), "PvP strategy");
+    ai.pve = true;
+    for (bool* invalid : {&ai.enemy.controlled, &ai.enemy.creature, &ai.enemy.alive})
+    {
+        *invalid = !*invalid;
+        Check(!action.isUseful() && old.isUseful(), "non-PvE target");
+        *invalid = !*invalid;
+    }
+    p.mana = 300;
+    Check(action.Execute(event) && p.cat && !old.isUseful(), "hand off to cat at level 20");
+    Check(!action.isUseful() && !old.isUseful(), "approach without old opener");
+    ai.prowl = true;
+    Check(prerequisite() == "unstealth", "clear leftover prowl");
+    ai.prowl = false;
+    p.level = 24;
+    p.gap = 13.9f;
+    Check(!action.isUseful(), "less than two seconds");
+    p.gap = 14;
+    p.energy = 80;
+    Check(!action.isUseful(), "no energy overflow");
+    p.energy = 100;
+    ai.enemy.victim = &p;
+    ai.enemy.moving = true;
+    Check(!action.isUseful(), "incoming enemy reduces approach time");
+    ai.enemy.moving = false;
+    Check(action.Execute(event) && ai.casts.back() == "tiger's fury", "two seconds until contact");
+    p.energy = 100;
+    Check(!action.isUseful(), "one Fury per approach");
+    p.level = 30;
+    Check(!action.isUseful(), "no feral fire talent");
+    ai.fire = true;
+    Check(prerequisite() == "reach spell::faerie fire (feral)::current target", "use ranged pull");
+    Check(action.Execute(event) && ai.casts.back() == "faerie fire (feral)" && !action.isUseful(), "fire only on pull");
+    p.melee = true;
+    p.victim = nullptr;
+    Check(prerequisite() == "melee", "ensure auto attack");
+    p.victim = &ai.enemy;
+    p.points = 5;
+    p.level = 31;
+    Check(action.Execute(event) && ai.casts.back() == "claw", "no early bite");
+    p.level = 32;
+    p.points = 3;
+    for (int i = 0; i < 2; ++i)
+    {
+        p.energy = 45;
+        Check(!old.isUseful() && action.Execute(event) && ai.casts.back() == "claw", "no three-point rip");
+    }
+    Check(p.points == 5 && !action.Execute(event) && !old.isUseful(), "empty energy at five points");
+    p.energy = 34;
+    Check(!action.Execute(event) && !old.isUseful() && p.points == 5, "wait for bite");
+    p.energy = 35;
+    Check(action.Execute(event) && ai.casts.back() == "ferocious bite" && !p.points, "bite at five");
+    p.melee = false;
+    p.energy = 100;
+    Check(!action.isUseful() && !old.isUseful(), "no Fury when chasing after melee");
+    p.melee = true;
+    p.level = 60;
+    p.points = 5;
+    p.energy = 100;
+    ai.blocked = true;
+    Check(!action.Execute(event) && !old.isUseful(), "blocked cast cannot fall back to old rotation");
+    ai.blocked = false;
+    p.combo = 2;
+    Check(action.Execute(event) && ai.casts.back() == "claw", "points belong to another target");
+    p.combo = 1;
+    ai.bite = false;
+    Check(action.Execute(event) && ai.casts.back() == "claw", "missing bite rank");
+    ai.bite = true;
+    ai.clear = true;
+    Check(action.Execute(event) && ai.casts.back() == "ferocious bite", "free bite at level 60");
+    ai.clear = false;
+    ai.state = BotState::BOT_STATE_NON_COMBAT;
+    p.combat = false;
+    p.hp = 90;
+    Check(!trigger.IsActive() && p.cat, "stay in cat at healthy threshold");
+    p.hp = 80;
+    p.mana = 100;
+    Check(!action.isUseful() && p.cat, "reserve next shift");
+    ai.clear = true;
+    Check(action.Execute(event) && !p.cat && action.Execute(event) && ai.hot, "clearcasting recovery");
+    p.cat = true;
+    Check(!action.isUseful() && p.cat, "no shift for duplicate HoT");
+    p.hp = 60;
+    Check(action.Execute(event) && action.Execute(event) && ai.casts.back() == "healing touch", "direct recovery");
+    ai.hot = ai.clear = false;
+    p.cat = true;
+    p.mana = 165;
+    Check(action.Execute(event) && action.Execute(event) && ai.casts.back() == "rejuvenation", "reserve after shifting");
     std::cout << "Feral leveling checks passed\n";
 }

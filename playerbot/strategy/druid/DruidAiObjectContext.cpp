@@ -249,6 +249,9 @@ namespace ai
             }
         };
 
+#ifndef MANGOSBOT_ZERO
+        template<class Base> using StandardFeralAction = Base;
+#endif
         class AiObjectContextInternal : public NamedObjectContext<Action>
         {
         public:
@@ -257,15 +260,15 @@ namespace ai
 #ifdef MANGOSBOT_ZERO
                 creators["feral leveling"] = [](PlayerbotAI* ai) { return new FeralLevelingAction(ai); };
 #endif
-                creators["feral charge - bear"] = [](PlayerbotAI* ai) { return new CastFeralChargeBearAction(ai); };
-                creators["feral charge - cat"] = [](PlayerbotAI* ai) { return new CastFeralChargeCatAction(ai); };
-                creators["swipe (bear)"] = [](PlayerbotAI* ai) { return new CastSwipeBearAction(ai); };
-                creators["faerie fire (feral)"] = [](PlayerbotAI* ai) { return new CastFaerieFireFeralAction(ai); };
-                creators["faerie fire"] = [](PlayerbotAI* ai) { return new CastFaerieFireAction(ai); };
+                creators["feral charge - bear"] = [](PlayerbotAI* ai) { return new StandardFeralAction<CastFeralChargeBearAction>(ai); };
+                creators["feral charge - cat"] = [](PlayerbotAI* ai) { return new StandardFeralAction<CastFeralChargeCatAction>(ai); };
+                creators["swipe (bear)"] = [](PlayerbotAI* ai) { return new StandardFeralAction<CastSwipeBearAction>(ai); };
+                creators["faerie fire (feral)"] = [](PlayerbotAI* ai) { return new StandardFeralAction<CastFaerieFireFeralAction>(ai); };
+                creators["faerie fire"] = [](PlayerbotAI* ai) { return new StandardFeralAction<CastFaerieFireAction>(ai); };
                 creators["bear form"] = [](PlayerbotAI* ai) { return new CastBearFormAction(ai); };
                 creators["dire bear form"] = [](PlayerbotAI* ai) { return new CastDireBearFormAction(ai); };
                 creators["moonkin form"] = [](PlayerbotAI* ai) { return new CastMoonkinFormAction(ai); };
-                creators["cat form"] = [](PlayerbotAI* ai) { return new CastCatFormAction(ai); };
+                creators["cat form"] = [](PlayerbotAI* ai) { return new StandardFeralAction<CastCatFormAction>(ai); };
                 creators["tree form"] = [](PlayerbotAI* ai) { return new CastTreeFormAction(ai); };
                 creators["travel form"] = [](PlayerbotAI* ai) { return new CastTravelFormAction(ai); };
                 creators["aquatic form"] = [](PlayerbotAI* ai) { return new CastAquaticFormAction(ai); };
@@ -273,10 +276,10 @@ namespace ai
                 creators["balance caster form"] = [](PlayerbotAI* ai) { return new CastBalanceCasterFormAction(ai); };
                 creators["restoration caster form"] = [](PlayerbotAI* ai) { return new CastRestorationCasterFormAction(ai); };
                 creators["balance or restoration caster form"] = [](PlayerbotAI* ai) { return new CastBalanceOrRestorationCasterFormAction(ai); };
-                creators["mangle (bear)"] = [](PlayerbotAI* ai) { return new CastMangleBearAction(ai); };
-                creators["maul"] = [](PlayerbotAI* ai) { return new CastMaulAction(ai); };
+                creators["mangle (bear)"] = [](PlayerbotAI* ai) { return new StandardFeralAction<CastMangleBearAction>(ai); };
+                creators["maul"] = [](PlayerbotAI* ai) { return new StandardFeralAction<CastMaulAction>(ai); };
                 creators["bash"] = [](PlayerbotAI* ai) { return new CastBashAction(ai); };
-                creators["swipe"] = [](PlayerbotAI* ai) { return new CastSwipeAction(ai); };
+                creators["swipe"] = [](PlayerbotAI* ai) { return new StandardFeralAction<CastSwipeAction>(ai); };
                 creators["growl"] = [](PlayerbotAI* ai) { return new CastGrowlAction(ai); };
                 creators["demoralizing roar"] = [](PlayerbotAI* ai) { return new CastDemoralizingRoarAction(ai); };
                 creators["hibernate"] = [](PlayerbotAI* ai) { return new CastHibernateAction(ai); };
@@ -285,18 +288,18 @@ namespace ai
                 creators["entangling roots on snare"] = [](PlayerbotAI* ai) { return new CastEntanglingRootsSnareAction(ai); };
                 creators["hibernate"] = [](PlayerbotAI* ai) { return new CastHibernateAction(ai); };
                 creators["hibernate on cc"] = [](PlayerbotAI* ai) { return new CastHibernateCcAction(ai); };
-                creators["wrath"] = [](PlayerbotAI* ai) { return new CastWrathAction(ai); };
+                creators["wrath"] = [](PlayerbotAI* ai) { return new StandardFeralAction<CastWrathAction>(ai); };
                 creators["starfall"] = [](PlayerbotAI* ai) { return new CastStarfallAction(ai); };
-                creators["insect swarm"] = [](PlayerbotAI* ai) { return new CastInsectSwarmAction(ai); };
-                creators["moonfire"] = [](PlayerbotAI* ai) { return new CastMoonfireAction(ai); };
-                creators["starfire"] = [](PlayerbotAI* ai) { return new CastStarfireAction(ai); };
+                creators["insect swarm"] = [](PlayerbotAI* ai) { return new StandardFeralAction<CastInsectSwarmAction>(ai); };
+                creators["moonfire"] = [](PlayerbotAI* ai) { return new StandardFeralAction<CastMoonfireAction>(ai); };
+                creators["starfire"] = [](PlayerbotAI* ai) { return new StandardFeralAction<CastStarfireAction>(ai); };
                 creators["nature's grasp"] = [](PlayerbotAI* ai) { return new CastNaturesGraspAction(ai); };
-                creators["claw"] = [](PlayerbotAI* ai) { return new CastClawAction(ai); };
-                creators["mangle (cat)"] = [](PlayerbotAI* ai) { return new CastMangleCatAction(ai); };
-                creators["swipe (cat)"] = [](PlayerbotAI* ai) { return new CastSwipeCatAction(ai); };
-                creators["rake"] = [](PlayerbotAI* ai) { return new CastRakeAction(ai); };
-                creators["ferocious bite"] = [](PlayerbotAI* ai) { return new CastFerociousBiteAction(ai); };
-                creators["rip"] = [](PlayerbotAI* ai) { return new CastRipAction(ai); };
+                creators["claw"] = [](PlayerbotAI* ai) { return new StandardFeralAction<CastClawAction>(ai); };
+                creators["mangle (cat)"] = [](PlayerbotAI* ai) { return new StandardFeralAction<CastMangleCatAction>(ai); };
+                creators["swipe (cat)"] = [](PlayerbotAI* ai) { return new StandardFeralAction<CastSwipeCatAction>(ai); };
+                creators["rake"] = [](PlayerbotAI* ai) { return new StandardFeralAction<CastRakeAction>(ai); };
+                creators["ferocious bite"] = [](PlayerbotAI* ai) { return new StandardFeralAction<CastFerociousBiteAction>(ai); };
+                creators["rip"] = [](PlayerbotAI* ai) { return new StandardFeralAction<CastRipAction>(ai); };
                 creators["cower"] = [](PlayerbotAI* ai) { return new CastCowerAction(ai); };
                 creators["survival instincts"] = [](PlayerbotAI* ai) { return new CastSurvivalInstinctsAction(ai); };
                 creators["thorns"] = [](PlayerbotAI* ai) { return new CastThornsAction(ai); };
@@ -308,7 +311,7 @@ namespace ai
                 creators["remove curse"] = [](PlayerbotAI* ai) { return new CastRemoveCurseAction(ai); };
                 creators["remove curse on party"] = [](PlayerbotAI* ai) { return new CastRemoveCurseOnPartyAction(ai); };
                 creators["berserk"] = [](PlayerbotAI* ai) { return new CastBerserkAction(ai); };
-                creators["tiger's fury"] = [](PlayerbotAI* ai) { return new CastTigersFuryAction(ai); };
+                creators["tiger's fury"] = [](PlayerbotAI* ai) { return new StandardFeralAction<CastTigersFuryAction>(ai); };
                 creators["mark of the wild"] = [](PlayerbotAI* ai) { return new CastMarkOfTheWildAction(ai); };
                 creators["mark of the wild on party"] = [](PlayerbotAI* ai) { return new CastMarkOfTheWildOnPartyAction(ai); };
                 creators["gift of the wild on party"] = [](PlayerbotAI* ai) { return new CastGiftOfTheWildOnPartyAction(ai); };
@@ -324,20 +327,20 @@ namespace ai
                 creators["revive"] = [](PlayerbotAI* ai) { return new CastReviveAction(ai); };
                 creators["barskin"] = [](PlayerbotAI* ai) { return new CastBarskinAction(ai); };
                 creators["lacerate"] = [](PlayerbotAI* ai) { return new CastLacerateAction(ai); };
-                creators["hurricane"] = [](PlayerbotAI* ai) { return new CastHurricaneAction(ai); };
+                creators["hurricane"] = [](PlayerbotAI* ai) { return new StandardFeralAction<CastHurricaneAction>(ai); };
                 creators["innervate"] = [](PlayerbotAI* ai) { return new CastInnervateAction(ai); };
                 creators["tranquility"] = [](PlayerbotAI* ai) { return new CastTranquilityAction(ai); };
                 creators["bash on enemy healer"] = [](PlayerbotAI* ai) { return new CastBashOnEnemyHealerAction(ai); };
                 creators["omen of clarity"] = [](PlayerbotAI* ai) { return new CastOmenOfClarityAction(ai); };
                 creators["nature's swiftness"] = [](PlayerbotAI* ai) { return new CastNaturesSwiftnessAction(ai); };
                 creators["dash"] = [](PlayerbotAI* ai) { return new CastDashAction(ai); };
-                creators["shred"] = [](PlayerbotAI* ai) { return new CastShredAction(ai); };
-                creators["ravage"] = [](PlayerbotAI* ai) { return new CastRavageAction(ai); };
-                creators["pounce"] = [](PlayerbotAI* ai) { return new CastPounceAction(ai); };
+                creators["shred"] = [](PlayerbotAI* ai) { return new StandardFeralAction<CastShredAction>(ai); };
+                creators["ravage"] = [](PlayerbotAI* ai) { return new StandardFeralAction<CastRavageAction>(ai); };
+                creators["pounce"] = [](PlayerbotAI* ai) { return new StandardFeralAction<CastPounceAction>(ai); };
                 creators["frenzied regeneration"] = [](PlayerbotAI* ai) { return new CastFrenziedRegenerationAction(ai); };
                 creators["challenging roar"] = [](PlayerbotAI* ai) { return new CastChallengingRoarAction(ai); };
                 creators["enrage"] = [](PlayerbotAI* ai) { return new CastEnrageAction(ai); };
-                creators["stealth"] = [](PlayerbotAI* ai) { return new CastProwlAction(ai); };
+                creators["stealth"] = [](PlayerbotAI* ai) { return new StandardFeralAction<CastProwlAction>(ai); };
                 creators["unstealth"] = [](PlayerbotAI* ai) { return new DruidUnstealthAction(ai); };
                 creators["check stealth"] = [](PlayerbotAI* ai) { return new CheckStealthAction(ai); };
                 creators["update pve strats"] = [](PlayerbotAI* ai) { return new UpdateDruidPveStrategiesAction(ai); };

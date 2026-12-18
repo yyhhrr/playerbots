@@ -11,10 +11,47 @@ namespace druid
     // because the bot may level up or join a party while an action is queued.
     inline bool IsSoloFeralLeveling(Player* bot)
     {
-        return bot->GetLevel() >= 10 && bot->GetLevel() < 20 && bot->IsInWorld() && !bot->GetGroup() &&
+        return bot->GetLevel() >= 10 && bot->GetLevel() <= 60 && (bot->GetLevel() < 20 || bot->HasSpell(768)) &&
+            bot->IsInWorld() && !bot->GetGroup() &&
             !bot->InBattleGround() && !bot->GetMap()->IsDungeon() && !bot->IsMounted() &&
             !bot->IsTaxiFlying() && bot->IsAlive() && !bot->duel;
     }
+
+    inline bool IsLevelingTarget(Player* bot, Unit* target)
+    {
+        return target && target->IsCreature() && !target->IsPlayerControlled() &&
+            target->IsAlive() && bot->CanAttack(target);
+    }
+
+    inline bool UseFeralLeveling(PlayerbotAI* ai, Player* bot)
+    {
+        return IsSoloFeralLeveling(bot) &&
+            ai->HasStrategy("dps feral pve", BotState::BOT_STATE_COMBAT) &&
+            !ai->HasStrategy("tank feral", BotState::BOT_STATE_COMBAT);
+    }
+
+    inline bool BlockStandardFeralAction(PlayerbotAI* ai, Player* bot)
+    {
+        if (!UseFeralLeveling(ai, bot))
+            return false;
+        AiObjectContext* context = ai->GetAiObjectContext();
+        Unit* target = ai->GetUnit(AI_VALUE(ObjectGuid, "current target"));
+        return !target || IsLevelingTarget(bot, target);
+    }
+
+    // Keep legacy actions and their prerequisites out even when the leveling
+    // action yields to save shift mana, wait for rage/energy or queue Maul.
+    template<class Base>
+    class StandardFeralAction : public Base
+    {
+    public:
+        using Base::Base;
+
+        bool isUseful() override
+        {
+            return !BlockStandardFeralAction(this->ai, this->bot) && Base::isUseful();
+        }
+    };
 
     class FeralLevelingTrigger : public Trigger
     {
@@ -23,12 +60,12 @@ namespace druid
 
         bool IsActive() override
         {
-            if (!IsSoloFeralLeveling(bot))
+            if (!UseFeralLeveling(ai, bot))
                 return false;
             if (ai->GetState() == BotState::BOT_STATE_COMBAT)
-                return true;
+                return IsLevelingTarget(bot, ai->GetUnit(AI_VALUE(ObjectGuid, "current target")));
 
-            return !bot->IsInCombat() && (bot->GetShapeshiftForm() == FORM_BEAR ||
+            return !bot->IsInCombat() && ((bot->GetLevel() < 20 && bot->GetShapeshiftForm() == FORM_BEAR) ||
                 bot->GetHealthPercent() < sPlayerbotAIConfig.almostFullHealth);
         }
     };
@@ -48,8 +85,15 @@ namespace druid
                 return NextAction::array(0, new NextAction("reach spell::wrath::current target"), nullptr);
             // Maul replaces the next swing. A ranged approach may have left
             // the target selected without actually starting melee attacks.
-            if (step == Step::Maul && (bot->GetVictim() != CurrentTarget() || !bot->hasUnitState(UNIT_STAT_MELEE_ATTACKING)))
+            if ((step == Step::Maul || step == Step::Claw || step == Step::Bite) &&
+                (bot->GetVictim() != CurrentTarget() || !bot->hasUnitState(UNIT_STAT_MELEE_ATTACKING)))
                 return NextAction::array(0, new NextAction("melee"), nullptr);
+            if (step == Step::Fire)
+                return NextAction::array(0, new NextAction("reach spell::faerie fire (feral)::current target"), nullptr);
+            if (step == Step::Cat && bot->GetShapeshiftForm() != FORM_NONE)
+                return NextAction::array(0, new NextAction("caster form"), nullptr);
+            if (step == Step::Unstealth)
+                return NextAction::array(0, new NextAction("unstealth"), nullptr);
             return nullptr;
         }
 
@@ -69,6 +113,19 @@ namespace druid
                     return Cast("bear form", bot);
                 case Step::Maul:
                     return Cast("maul", CurrentTarget());
+                case Step::Cat:
+                    return Cast("cat form", bot);
+                case Step::Fire:
+                    return Cast("faerie fire (feral)", CurrentTarget());
+                case Step::Fury:
+                    if (!Cast("tiger's fury", bot))
+                        return false;
+                    usedFury = true;
+                    return true;
+                case Step::Claw:
+                    return Cast("claw", CurrentTarget());
+                case Step::Bite:
+                    return Cast("ferocious bite", CurrentTarget());
                 case Step::Heal:
                     return Cast("healing touch", bot, true);
                 case Step::Hot:
@@ -79,7 +136,11 @@ namespace druid
         }
 
     private:
-        enum class Step { None, Caster, Wrath, Bear, Maul, Heal, Hot };
+        enum class Step { None, Caster, Wrath, Bear, Maul, Heal, Hot, Cat, Unstealth, Fire, Fury, Claw, Bite };
+
+        ObjectGuid approachTarget;
+        time_t pullStarted = 0;
+        bool usedFury = false;
 
         Unit* CurrentTarget() { return ai->GetUnit(AI_VALUE(ObjectGuid, "current target")); }
 
@@ -89,9 +150,89 @@ namespace druid
             return id && bot->HasSpell(id) ? sServerFacade.LookupSpellInfo(id) : nullptr;
         }
 
+        bool CanUseFury(Unit* target)
+        {
+            if (usedFury || bot->GetLevel() < 24 || ai->HasAura("tiger's fury", bot))
+                return false;
+
+            // One normal Classic energy tick restores 20. Spend only if that
+            // tick would overflow and the first Claw will still be affordable.
+            uint32 const energy = bot->GetPower(POWER_ENERGY);
+            if (energy + 20 <= bot->GetMaxPower(POWER_ENERGY))
+                return false;
+            float closingSpeed = bot->GetSpeed(MOVE_RUN);
+            if (target->GetVictim() == bot && sServerFacade.isMoving(target))
+                closingSpeed += target->GetSpeed(MOVE_RUN);
+            if (closingSpeed <= 0 || bot->GetDistance(target, true, DIST_CALC_COMBAT_REACH_WITH_MELEE) < 2 * closingSpeed)
+                return false;
+            auto fury = KnownSpell("tiger's fury");
+            auto claw = KnownSpell("claw");
+            return fury && claw && energy >= Spell::CalculatePowerCost(fury, bot) + Spell::CalculatePowerCost(claw, bot)
+                && ai->CanCastSpell("tiger's fury", bot, 0);
+        }
+
+        Step CatCombat(Unit* target)
+        {
+            if (bot->GetShapeshiftForm() != FORM_CAT)
+                return Step::Cat;
+            if (ai->HasAura("prowl", bot))
+                return Step::Unstealth;
+            time_t const started = AI_VALUE(time_t, "combat start time");
+            if (approachTarget != target->GetObjectGuid() || pullStarted != started)
+            {
+                approachTarget = target->GetObjectGuid();
+                pullStarted = started;
+                usedFury = false;
+            }
+            if (bot->CanReachWithMeleeAttack(target))
+            {
+                usedFury = true; // Do not spend energy chasing a fleeing mob.
+                // Leave the energy check to the server, including talent
+                // discounts and Clearcasting. Never downgrade a pending Bite.
+                if (bot->GetLevel() >= 32 && bot->GetComboTargetGuid() == target->GetObjectGuid() &&
+                    bot->GetComboPoints() >= 5 && KnownSpell("ferocious bite"))
+                    return Step::Bite;
+                return Step::Claw;
+            }
+            if (!bot->IsInCombat() && bot->GetLevel() >= 30 && KnownSpell("faerie fire (feral)") &&
+                !ai->HasAura("faerie fire (feral)", target) &&
+                ai->CanCastSpell("faerie fire (feral)", target, 0, nullptr, true))
+                return Step::Fire;
+            return CanUseFury(target) ? Step::Fury : Step::None;
+        }
+
+        Step CatRecovery()
+        {
+            if (bot->GetHealthPercent() >= sPlayerbotAIConfig.almostFullHealth)
+                return Step::None;
+            bool const direct = bot->GetHealthPercent() < sPlayerbotAIConfig.mediumHealth;
+            bool const hot = !ai->HasAura("rejuvenation", bot);
+            if (!direct && !hot)
+                return Step::None;
+
+            // Recheck after shifting. Clearcasting can expire, and there may
+            // be enough mana for Rejuvenation plus Cat Form but not Touch.
+            bool const shifted = bot->GetShapeshiftForm() != FORM_NONE;
+            auto form = KnownSpell("cat form");
+            uint32 const reserve = form && bot->GetHealthPercent() >= sPlayerbotAIConfig.lowHealth ?
+                Spell::CalculatePowerCost(form, bot) : 0;
+            auto usable = [&](const char* name) {
+                auto spell = KnownSpell(name);
+                return spell && (ai->HasAura(16870, bot) ||
+                    bot->GetPower(POWER_MANA) >= reserve + Spell::CalculatePowerCost(spell, bot)) &&
+                    (shifted || ai->CanCastSpell(name, bot, 0));
+            };
+            if (direct && usable("healing touch"))
+                return shifted ? Step::Caster : Step::Heal;
+            if (hot && usable("rejuvenation"))
+                return shifted ? Step::Caster : Step::Hot;
+            return Step::None;
+        }
+
         Step Choose()
         {
-            if (!IsSoloFeralLeveling(bot))
+            bool const cat = bot->GetLevel() >= 20;
+            if (!UseFeralLeveling(ai, bot))
                 return Step::None;
 
             bool const bear = bot->GetShapeshiftForm() == FORM_BEAR;
@@ -99,6 +240,8 @@ namespace druid
             {
                 if (bot->IsInCombat() || bot->IsNonMeleeSpellCasted(false))
                     return Step::None;
+                if (cat)
+                    return CatRecovery();
                 if (bear)
                     return Step::Caster;
                 if (bot->GetHealthPercent() >= sPlayerbotAIConfig.almostFullHealth)
@@ -109,9 +252,10 @@ namespace druid
             }
 
             Unit* target = CurrentTarget();
-            if (ai->GetState() != BotState::BOT_STATE_COMBAT || !target || !target->IsCreature() ||
-                target->IsPlayerControlled() || !target->IsAlive() || !bot->CanAttack(target))
+            if (ai->GetState() != BotState::BOT_STATE_COMBAT || !IsLevelingTarget(bot, target))
                 return Step::None;
+            if (cat)
+                return CatCombat(target);
 
             if (bot->CanReachWithMeleeAttack(target))
             {

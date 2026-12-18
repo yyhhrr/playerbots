@@ -623,6 +623,21 @@ string(FIND "${druid_code}" "class EclipseSolarTrigger" cat_end)
 math(EXPR cat_length "${cat_end} - ${cat_begin}")
 string(SUBSTRING "${druid_code}" ${cat_begin} ${cat_length} cat_body)
 file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/cat_form.inc" "${cat_body}")
+extract_stealth_source("${CMAKE_CURRENT_SOURCE_DIR}/../playerbot/AiFactory.cpp"
+    "static bool PreferSoloFeralCat(" "void AiFactory::AddDefaultCombatStrategies(" feral_spec.inc)
+# Check the wiring as well as the guard. The fallback actions and stealth
+# opener must never be registered as unrestricted casts in the Classic AI.
+set(druid_context "${CMAKE_CURRENT_SOURCE_DIR}/../playerbot/strategy/druid/DruidAiObjectContext.cpp")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${druid_context}")
+file(READ "${druid_context}" druid_actions)
+foreach(spell IN ITEMS wrath moonfire maul swipe "swipe (bear)" "faerie fire" "mangle (bear)"
+        "faerie fire (feral)" "tiger's fury" claw rip rake shred "mangle (cat)"
+        "ferocious bite" "swipe (cat)" stealth pounce ravage "cat form")
+    string(FIND "${druid_actions}" "creators[\"${spell}\"] = [](PlayerbotAI* ai) { return new StandardFeralAction<" guarded)
+    if(guarded LESS 0)
+        message(FATAL_ERROR "Missing solo feral guard for ${spell}")
+    endif()
+endforeach()
 add_executable(feral_leveling_runtime_test feral_leveling_runtime_test.cpp)
 target_compile_definitions(feral_leveling_runtime_test PRIVATE MANGOSBOT_ZERO)
 target_include_directories(feral_leveling_runtime_test PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")

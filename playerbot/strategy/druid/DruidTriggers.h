@@ -359,6 +359,10 @@ namespace ai
 
         bool IsActive() override
         {
+#ifdef MANGOSBOT_ZERO
+            if (druid::BlockStandardFeralAction(ai, bot))
+                return false;
+#endif
             if (ai->HasAura("cat form", bot) &&
                 AI_VALUE2(uint8, "energy", "self target") < 20 &&
                 AI_VALUE2(uint8, "mana", "self target") > sPlayerbotAIConfig.lowMana)

@@ -289,6 +289,25 @@ BotRoles AiFactory::GetPlayerRoles(const Player* player)
     return role;
 }
 
+// Choose the initial spec only. Explicit tank strategies still take precedence.
+static bool PreferSoloFeralCat(Player* player)
+{
+#ifdef MANGOSBOT_ZERO
+    // Strategy creation can precede entering the map. These are the two
+    // outdoor continents in Vanilla.
+    return player->GetLevel() >= 20 && player->GetLevel() <= 60 && player->HasSpell(768) &&
+        !player->GetGroup() && !player->InBattleGround() && !player->duel &&
+        (player->GetMapId() == 0 || player->GetMapId() == 1);
+#else
+    return false;
+#endif
+}
+
+static bool DefaultFeralTank(Player* player)
+{
+    return (player->HasSpell(16961) || player->HasSpell(16958)) && !PreferSoloFeralCat(player);
+}
+
 void AiFactory::AddDefaultCombatStrategies(Player* player, PlayerbotAI* const facade, Engine* combatEngine)
 {
     int tab = GetPlayerSpecTab(player);
@@ -420,7 +439,7 @@ void AiFactory::AddDefaultCombatStrategies(Player* player, PlayerbotAI* const fa
         {
             if (tab == 1)
             {
-                if (player->HasSpell(16961) || player->HasSpell(16958))
+                if (DefaultFeralTank(player))
                 {
                     combatEngine->addStrategies("tank feral", "tank assist", "pull", "pull back", "close", NULL);
                 }
@@ -548,7 +567,8 @@ void AiFactory::AddDefaultCombatStrategies(Player* player, PlayerbotAI* const fa
                 combatEngine->removeStrategy("close");
             }
 
-            if (player->getClass() == CLASS_DRUID && tab == 1 && urand(0, 100) > 50 && player->GetLevel() >= 20)
+            if (player->getClass() == CLASS_DRUID && tab == 1 && player->GetLevel() >= 20 &&
+                !PreferSoloFeralCat(player) && urand(0, 100) > 50)
             {
                 if (player->HasSpell(16961) || player->HasSpell(16958))
                 {
@@ -839,7 +859,7 @@ void AiFactory::AddDefaultNonCombatStrategies(Player* player, PlayerbotAI* const
         {
             if (tab == 1)
             {
-                if (player->HasSpell(16961) || player->HasSpell(16958))
+                if (DefaultFeralTank(player))
                 {
                     nonCombatEngine->addStrategies("tank feral", "tank assist", NULL);
                 }
@@ -1256,7 +1276,7 @@ void AiFactory::AddDefaultDeadStrategies(Player* player, PlayerbotAI* const faca
         {
             if (tab == 1)
             {
-                if (player->HasSpell(16961) || player->HasSpell(16958))
+                if (DefaultFeralTank(player))
                 {
                     deadEngine->addStrategy("tank feral");
                 }
@@ -1450,7 +1470,7 @@ void AiFactory::AddDefaultReactionStrategies(Player* player, PlayerbotAI* const 
         {
             if (tab == 1)
             {
-                if (player->HasSpell(16961) || player->HasSpell(16958))
+                if (DefaultFeralTank(player))
                 {
                     reactionEngine->addStrategy("tank feral");
                 }

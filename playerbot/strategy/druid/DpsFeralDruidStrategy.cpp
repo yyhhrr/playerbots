@@ -1585,6 +1585,7 @@ public:
         // Only allow stealth actions
         const std::string& actionName = action->getName();
         if ((actionName == "unstealth") ||
+            (actionName == "feral leveling") ||
             (actionName == "check stealth") ||
             (actionName == "feral charge - cat") ||
             (actionName == "claw") ||

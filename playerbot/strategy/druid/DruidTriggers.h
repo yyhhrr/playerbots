@@ -1,5 +1,8 @@
 #pragma once
 #include "playerbot/strategy/triggers/GenericTriggers.h"
+#ifdef MANGOSBOT_ZERO
+#include "FeralLeveling.h"
+#endif
 
 namespace ai 
 {
@@ -191,7 +194,15 @@ namespace ai
     {
     public:
         CatFormTrigger(PlayerbotAI* ai) : BuffTrigger(ai, "cat form") {}
-        virtual bool IsActive() override { return !ai->HasAura("cat form", bot); }
+        virtual bool IsActive() override
+        {
+#ifdef MANGOSBOT_ZERO
+            // The cat action drops bear form before its spell check runs.
+            if (druid::IsSoloFeralLeveling(bot) && !bot->HasSpell(768))
+                return false;
+#endif
+            return !ai->HasAura("cat form", bot);
+        }
     };
 
     class EclipseSolarTrigger : public HasAuraTrigger

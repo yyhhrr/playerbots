@@ -9,6 +9,9 @@
 #include "DruidTriggers.h"
 #include "RestorationDruidStrategy.h"
 #include "playerbot/strategy/generic/PullStrategy.h"
+#ifdef MANGOSBOT_ZERO
+#include "FeralLeveling.h"
+#endif
 
 namespace ai
 {
@@ -195,6 +198,9 @@ namespace ai
         public:
             TriggerFactoryInternal()
             {
+#ifdef MANGOSBOT_ZERO
+                creators["feral leveling"] = [](PlayerbotAI* ai) { return new FeralLevelingTrigger(ai); };
+#endif
                 creators["omen of clarity"] = [](PlayerbotAI* ai) { return new OmenOfClarityTrigger(ai); };
                 creators["thorns"] = [](PlayerbotAI* ai) { return new ThornsTrigger(ai); };
                 creators["thorns on party"] = [](PlayerbotAI* ai) { return new ThornsOnPartyTrigger(ai); };
@@ -248,6 +254,9 @@ namespace ai
         public:
             AiObjectContextInternal()
             {
+#ifdef MANGOSBOT_ZERO
+                creators["feral leveling"] = [](PlayerbotAI* ai) { return new FeralLevelingAction(ai); };
+#endif
                 creators["feral charge - bear"] = [](PlayerbotAI* ai) { return new CastFeralChargeBearAction(ai); };
                 creators["feral charge - cat"] = [](PlayerbotAI* ai) { return new CastFeralChargeCatAction(ai); };
                 creators["swipe (bear)"] = [](PlayerbotAI* ai) { return new CastSwipeBearAction(ai); };

@@ -136,6 +136,10 @@ void DpsFeralDruidPveStrategy::InitCombatTriggers(std::list<TriggerNode*>& trigg
     DruidPveStrategy::InitCombatTriggers(triggers);
 
     triggers.push_back(new TriggerNode(
+        "feral leveling",
+        NextAction::array(0, new NextAction("feral leveling", ACTION_MOVE + 1), NULL)));
+
+    triggers.push_back(new TriggerNode(
         "rip",
         NextAction::array(0, new NextAction("rip", ACTION_NORMAL + 4), NULL)));
 
@@ -148,6 +152,10 @@ void DpsFeralDruidPveStrategy::InitNonCombatTriggers(std::list<TriggerNode*>& tr
 {
     DpsFeralDruidStrategy::InitNonCombatTriggers(triggers);
     DruidPveStrategy::InitNonCombatTriggers(triggers);
+
+    triggers.push_back(new TriggerNode(
+        "feral leveling",
+        NextAction::array(0, new NextAction("feral leveling", ACTION_MEDIUM_HEAL + 1), NULL)));
 }
 
 void DpsFeralDruidPveStrategy::InitReactionTriggers(std::list<TriggerNode*>& triggers)

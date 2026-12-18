@@ -1,6 +1,8 @@
 #pragma once
 
+#include "playerbot/ServerFacade.h"
 #include "playerbot/strategy/Action.h"
+#include "playerbot/strategy/Multiplier.h"
 #include "playerbot/strategy/Trigger.h"
 
 namespace ai
@@ -63,6 +65,60 @@ namespace druid
         return !target || !target->IsAlive() || IsLevelingTarget(bot, target);
     }
 
+    inline SpellEntry const* FeralSpell(PlayerbotAI* ai, Player* bot, const char* name)
+    {
+        AiObjectContext* context = ai->GetAiObjectContext();
+        uint32 const id = AI_VALUE2(uint32, "spell id", name);
+        return id && bot->HasSpell(id) ? sServerFacade.LookupSpellInfo(id) : nullptr;
+    }
+
+    inline bool NeedsFeralDrink(PlayerbotAI* ai, Player* bot)
+    {
+        // HasMana() only checks the visible resource. Zero mana is also
+        // significant, even though the generic "has mana" value is false.
+        uint32 const mana = bot->GetPower(POWER_MANA);
+        uint32 const maxMana = bot->GetMaxPower(POWER_MANA);
+        if (!maxMana || mana * 100 >= maxMana * 90)
+            return false;
+        uint32 const floor = (maxMana * sPlayerbotAIConfig.mediumMana + 99) / 100;
+        if (mana < floor)
+            return true;
+        auto cost = [&](const char* name) {
+            auto spell = FeralSpell(ai, bot, name);
+            return spell ? Spell::CalculatePowerCost(spell, bot) : 0u;
+        };
+        if (bot->GetLevel() < 20)
+            return mana < cost("bear form") + cost("wrath");
+
+        // Leave enough for the next heal and shift. Cap the requirement at
+        // what a cat can have after shifting from the drinking target.
+        uint32 const shift = cost("cat form");
+        bool const inCat = bot->GetShapeshiftForm() == FORM_CAT;
+        uint32 const projected = inCat ? mana : (mana > shift ? mana - shift : 0);
+        return projected < floor || (projected < shift + cost("rejuvenation") &&
+            (projected + shift) * 100 < maxMana * 90);
+    }
+
+    // Only the solo rotation may initiate a meal. Do not select a fresh
+    // grind target between stopping, unshifting and actually sitting down.
+    class FeralRecoveryMultiplier : public Multiplier
+    {
+    public:
+        FeralRecoveryMultiplier(PlayerbotAI* ai) : Multiplier(ai, "feral recovery") {}
+
+        float GetValue(Action* action) override
+        {
+            auto const& name = action->getName();
+            if ((name != "food" && name != "drink" && name != "attack anything") ||
+                !UseFeralRecovery(ai, bot) || !ai->HasStrategy("food", BotState::BOT_STATE_NON_COMBAT))
+                return 1.0f;
+            if (name != "attack anything")
+                return 0.0f;
+            return bot->IsSitState() || bot->GetHealthPercent() < sPlayerbotAIConfig.mediumHealth ||
+                NeedsFeralDrink(ai, bot) ? 0.0f : 1.0f;
+        }
+    };
+
     // Block caster-form prerequisites too. Party buff actions can select
     // nearby strangers even when the bot is solo.
     template<class Base>
@@ -107,6 +163,9 @@ namespace druid
                 return false;
             if (bot->GetHealthPercent() < sPlayerbotAIConfig.almostFullHealth ||
                 bot->GetShapeshiftForm() != (bot->GetLevel() < 20 ? FORM_NONE : FORM_CAT))
+                return true;
+            if (ai->HasStrategy("food", BotState::BOT_STATE_NON_COMBAT) &&
+                (bot->IsSitState() || NeedsFeralDrink(ai, bot)))
                 return true;
             if (ai->HasStrategy("buff dps feral pve", BotState::BOT_STATE_NON_COMBAT))
                 for (auto const& buff : feralSelfBuffs)
@@ -178,13 +237,15 @@ namespace druid
                     return Cast("rejuvenation", bot);
                 case Step::Buff:
                     return Cast(buffName, bot);
+                case Step::Rest:
+                    return Rest();
                 default:
                     return false;
             }
         }
 
     private:
-        enum class Step { None, Caster, Wrath, Bear, Maul, Heal, Hot, Buff, Cat, Unstealth, Fire, Fury, Claw, Bite };
+        enum class Step { None, Caster, Wrath, Bear, Maul, Heal, Hot, Buff, Rest, Cat, Unstealth, Fire, Fury, Claw, Bite };
 
         const char* buffName = nullptr;
         ObjectGuid approachTarget;
@@ -195,8 +256,7 @@ namespace druid
 
         SpellEntry const* KnownSpell(const char* name)
         {
-            uint32 const id = AI_VALUE2(uint32, "spell id", name);
-            return id && bot->HasSpell(id) ? sServerFacade.LookupSpellInfo(id) : nullptr;
+            return FeralSpell(ai, bot, name);
         }
 
         bool CanUseFury(Unit* target)
@@ -264,11 +324,71 @@ namespace druid
                     (result == SPELL_FAILED_NOT_SHAPESHIFT || result == SPELL_FAILED_ONLY_SHAPESHIFT));
         }
 
+        static constexpr uint32 Food = 24005, Drink = 24355;
+
+        bool HasSupply(const char* name)
+        {
+            return ai->HasCheat(BotCheatMask::item) || AI_VALUE2(uint32, "item count", name);
+        }
+
+        uint32 UseSupply(const char* name)
+        {
+            Action* use = ai->GetAiObjectContext()->GetAction(name);
+            Event event;
+            return use && use->Execute(event) ? use->GetDuration() : 0;
+        }
+
+        bool Rest()
+        {
+            if (bot->IsSitState())
+            {
+                // Recheck both resources instead of sleeping for only the
+                // first consumable's duration. Combat can interrupt this wait.
+                if ((bot->HasAura(Drink) && bot->GetPowerPercent(POWER_MANA) < 90.0f) ||
+                    (bot->HasAura(Food) && bot->GetHealthPercent() < sPlayerbotAIConfig.almostFullHealth))
+                    SetDuration(1500);
+                else
+                    bot->SetStandState(UNIT_STAND_STATE_STAND);
+                return true;
+            }
+            if (sServerFacade.isMoving(bot))
+            {
+                ai->StopMoving();
+                return true;
+            }
+            bool const drink = NeedsFeralDrink(ai, bot) && HasSupply("drink");
+            bool const eat = bot->GetHealthPercent() < sPlayerbotAIConfig.mediumHealth && HasSupply("food");
+            if (!drink && !eat)
+                return false;
+            if (!ai->HasCheat(BotCheatMask::item))
+            {
+                // Use the normal inventory path, including its item checks.
+                uint32 const drinkTime = drink ? UseSupply("drink") : 0;
+                uint32 const eatTime = eat ? UseSupply("food") : 0;
+                if (!drinkTime && !eatTime)
+                    return false;
+                SetDuration(drinkTime > eatTime ? drinkTime : eatTime);
+                return true;
+            }
+            uint32 const spellId = drink ? Drink : Food;
+            auto spell = sServerFacade.LookupSpellInfo(spellId);
+            if (!spell || !ai->CastSpell(spellId, bot, nullptr, false))
+                return false;
+            bot->RemoveSpellCooldown(*spell);
+            if (eat && drink)
+                ai->AddAura(bot, Food);
+            SetDuration(1500);
+            return true;
+        }
+
         Step Recovery(bool cat)
         {
             if (!UseFeralRecovery(ai, bot) || bot->IsInCombat() || bot->IsNonMeleeSpellCasted(false) ||
-                bot->IsSitState() || bot->HasCharm() || bot->HasFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_SILENCED))
+                bot->HasCharm() || bot->HasFlag(UNIT_FIELD_FLAGS, UNIT_FLAG_SILENCED))
                 return Step::None;
+            bool const supplies = ai->HasStrategy("food", BotState::BOT_STATE_NON_COMBAT);
+            if (bot->IsSitState())
+                return supplies && (bot->HasAura(Drink) || bot->HasAura(Food)) ? Step::Rest : Step::None;
             auto const form = bot->GetShapeshiftForm();
             if (form != FORM_NONE && form != FORM_CAT && form != FORM_BEAR && form != FORM_DIREBEAR)
                 return Step::None;
@@ -289,9 +409,20 @@ namespace druid
                     return shifted ? Step::Caster : Step::Heal;
                 if (!ai->HasAura("rejuvenation", bot) && CanRecoverWith("rejuvenation", keep, true))
                     return shifted ? Step::Caster : Step::Hot;
-                if (urgent)
-                    return Step::None;
             }
+            if (supplies)
+            {
+                bool const thirsty = NeedsFeralDrink(ai, bot);
+                bool const hungry = hp < sPlayerbotAIConfig.mediumHealth;
+                // A short cooldown alone is no reason to break form to eat.
+                if (hungry && !thirsty)
+                    if (auto heal = KnownSpell("healing touch"); heal && bot->HasGCD(heal))
+                        return Step::None;
+                if ((thirsty && HasSupply("drink")) || (hungry && HasSupply("food")))
+                    return shifted ? Step::Caster : Step::Rest;
+            }
+            if (hp < sPlayerbotAIConfig.lowHealth)
+                return Step::None;
             if (ai->HasStrategy("buff dps feral pve", BotState::BOT_STATE_NON_COMBAT))
             {
                 for (auto const& buff : feralSelfBuffs)

@@ -2,6 +2,9 @@
 #include "playerbot/playerbot.h"
 #include "DruidMultipliers.h"
 #include "DpsFeralDruidStrategy.h"
+#ifdef MANGOSBOT_ZERO
+#include "FeralLeveling.h"
+#endif
 
 using namespace ai;
 
@@ -71,6 +74,11 @@ DpsFeralDruidStealthStrategy::DpsFeralDruidStealthStrategy(PlayerbotAI* ai) : St
 }
 
 #ifdef MANGOSBOT_ZERO // Vanilla
+void DpsFeralDruidPveStrategy::InitNonCombatMultipliers(std::list<Multiplier*>& multipliers)
+{
+    DpsFeralDruidStrategy::InitNonCombatMultipliers(multipliers);
+    multipliers.push_back(new druid::FeralRecoveryMultiplier(ai));
+}
 
 NextAction** DpsFeralDruidStrategy::GetDefaultCombatActions()
 {

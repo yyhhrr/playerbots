@@ -7,12 +7,15 @@
 using uint32 = unsigned;
 using ObjectGuid = unsigned;
 enum class BotState { BOT_STATE_COMBAT, BOT_STATE_NON_COMBAT };
+enum class BotCheatMask { item };
+enum { UNIT_STAND_STATE_STAND };
 enum SpellCastResult { SPELL_CAST_OK, SPELL_FAILED_NOT_SHAPESHIFT, SPELL_FAILED_ONLY_SHAPESHIFT };
 enum { UNIT_FIELD_FLAGS, UNIT_FLAG_SILENCED };
 enum { FORM_NONE, FORM_BEAR, FORM_CAT, FORM_DIREBEAR, FORM_TRAVEL, POWER_MANA, POWER_RAGE, POWER_ENERGY, CURRENT_MELEE_SPELL,
     UNIT_STAT_MELEE_ATTACKING, CAST_ANGLE_IN_FRONT, MOVE_RUN, DIST_CALC_COMBAT_REACH_WITH_MELEE };
 struct Config
 {
+    uint32 mediumMana = 40;
     uint32 lowHealth = 50, mediumHealth = 70, almostFullHealth = 90, reactDelay = 100, globalCoolDown = 1500, sightDistance = 60;
 } sPlayerbotAIConfig;
 
@@ -37,6 +40,12 @@ struct Player : Unit
     bool bear = false, melee = false, combat = false, queued = false, facing = true;
     bool cat = false, learnedCat = true, primalFury = false;
     bool sitting = false, travel = false, casting = false, gcd = false, silenced = false, charm = false;
+    bool eating = false, drinking = false;
+    uint32 maxMana = 500;
+    bool HasAura(uint32 id) const { return id == 24005 ? eating : id == 24355 && drinking; }
+    void SetStandState(int) { sitting = eating = drinking = false; }
+    void RemoveSpellCooldown(const struct SpellEntry&) {}
+    float GetPowerPercent(int power) const { return 100.f * GetPower(power) / GetMaxPower(power); }
     uint32 energy = 100, points = 0;
     float gap = 16;
     ObjectGuid combo = 1;
@@ -68,7 +77,7 @@ struct Player : Unit
         return id == 768 ? learnedCat && level >= 20 : id != 0;
     }
     uint32 GetPower(int power) const { return power == POWER_MANA ? mana : power == POWER_ENERGY ? energy : rage; }
-    uint32 GetMaxPower(int) const { return 100; }
+    uint32 GetMaxPower(int power) const { return power == POWER_MANA ? maxMana : 100; }
     bool GetCurrentSpell(int) const { return queued; }
     bool hasUnitState(int) const { return victim != nullptr; }
 };
@@ -82,13 +91,19 @@ struct Spell
 struct Facade
 {
     SpellEntry spells[14] = {{0}, {35}, {110}, {150}, {100}, {45}, {30}, {0}, {35}, {130}, {65}, {40}, {30}, {20}};
-    SpellEntry const* LookupSpellInfo(uint32 id) { return &spells[id]; }
+    SpellEntry const* LookupSpellInfo(uint32 id) { return &spells[id == 24005 || id == 24355 ? 0 : id]; }
     bool IsInFront(Player* p, Unit*, uint32, int) { return p->facing; }
     void SetFacingTo(Player* p, Unit*) { p->facing = true; }
     bool isMoving(Unit* p) { return p->moving; }
 } sServerFacade;
 
-struct AiObjectContext {};
+struct Action;
+struct AiObjectContext
+{
+    Action* drink = nullptr;
+    Action* food = nullptr;
+    Action* GetAction(std::string name) { return name == "drink" ? drink : food; }
+};
 struct PlayerbotAI
 {
     Player player;
@@ -96,10 +111,14 @@ struct PlayerbotAI
     BotState state = BotState::BOT_STATE_COMBAT;
     bool hot = false, blocked = false, knowsBear = true, knowsMaul = true;
     bool fire = false, bite = true, clear = false, prowl = false, pve = true, tank = false;
-    AiObjectContext* GetAiObjectContext() { return nullptr; }
+    AiObjectContext context;
+    AiObjectContext* GetAiObjectContext() { return &context; }
+    bool food = false, freeItems = true, water = false, rations = false;
+    bool HasCheat(BotCheatMask) const { return freeItems; }
     bool buffs = true, mark = true, thorns = true, omen = true, gift = false, shield = false, knowsOmen = false;
     bool HasStrategy(std::string name, BotState) const
     {
+        if (name == "food") return food;
         return name == "dps feral pve" ? pve : name == "buff dps feral pve" ? buffs : tank;
     }
     bool HasSpell(std::string name) const { return Value("spell id", name) != 0; }
@@ -120,6 +139,7 @@ struct PlayerbotAI
     void StopMoving() { player.moving = false; }
     uint32 Value(std::string key, std::string spell) const
     {
+        if (key == "item count") return spell == "drink" ? water : rations;
         if (key == "spell cast useful") return true;
         if (spell == "wrath") return 1;
         if (spell == "bear form" && knowsBear) return 2;
@@ -149,6 +169,16 @@ struct PlayerbotAI
         if (result && (player.bear || player.cat)) *result = SPELL_FAILED_NOT_SHAPESHIFT;
         return !player.bear && !player.cat && (clear || player.mana >= sServerFacade.spells[id].cost);
     }
+    bool AddAura(Player* target, uint32 id)
+    {
+        if (target != &player || player.cat || player.bear || player.combat || player.moving) return false;
+        player.sitting = true;
+        if (id == 24005) player.eating = true;
+        if (id == 24355) player.drinking = true;
+        casts.push_back(id == 24005 ? "food" : "drink");
+        return true;
+    }
+    bool CastSpell(uint32 id, Player* target, void*, bool) { return !blocked && AddAura(target, id); }
     bool CastSpell(std::string spell, Unit* target, void*, bool, uint32* duration)
     {
         bool hostile = spell == "wrath" || spell == "maul" || spell == "claw" ||
@@ -197,11 +227,21 @@ struct Action
     PlayerbotAI* ai;
     Player* bot;
     uint32 duration = 0;
-    Action(PlayerbotAI* a, const char*) : ai(a), bot(&a->player) {}
+    std::string name;
+    Action(PlayerbotAI* a, const char* n) : ai(a), bot(&a->player), name(n) {}
+    std::string getName() const { return name; }
+    uint32 GetDuration() const { return duration; }
     virtual bool isUseful() = 0;
     virtual NextAction** getPrerequisites() = 0;
     virtual bool Execute(Event&) = 0;
     void SetDuration(uint32 value) { duration = value; }
+};
+struct Multiplier
+{
+    PlayerbotAI* ai;
+    Player* bot;
+    Multiplier(PlayerbotAI* a, const char*) : ai(a), bot(&a->player) {}
+    virtual float GetValue(Action*) = 0;
 };
 #define AI_VALUE(type, key) 0
 #define AI_VALUE2(type, key, name) ai->Value(key, name)
@@ -222,6 +262,109 @@ namespace ai
 static void Check(bool ok, const char* message)
 {
     if (!ok) { std::cerr << message << '\n'; std::exit(EXIT_FAILURE); }
+}
+
+static void CheckMeals()
+{
+    PlayerbotAI ai;
+    Player& p = ai.player;
+    ai.state = BotState::BOT_STATE_NON_COMBAT;
+    ai.food = true;
+    ai::druid::FeralLevelingTrigger trigger(&ai);
+    ai::druid::FeralLevelingAction action(&ai);
+    ai::druid::FeralRecoveryMultiplier guard(&ai);
+    OldAttack eat(&ai, "food"), drink(&ai, "drink"), pull(&ai, "attack anything"), defend(&ai, "melee");
+    Event event;
+    auto tick = [&]() { return trigger.IsActive() && action.isUseful() && action.Execute(event); };
+
+    p.level = 10;
+    p.bear = true;
+    p.mana = 0;
+    p.hp = 45;
+    Check(!guard.GetValue(&pull) && !guard.GetValue(&eat) && !guard.GetValue(&drink) &&
+        guard.GetValue(&defend), "protect the meal without blocking defense");
+    Check(tick() && !p.bear && tick() && p.sitting && p.eating && p.drinking, "empty mana and low health");
+    p.hp = 92;
+    p.mana = 449;
+    Check(tick() && p.sitting && action.duration > 1000 && ai.casts.size() == 2, "wait for slower mana recovery");
+    p.mana = 450;
+    Check(tick() && !p.sitting && !tick() && guard.GetValue(&pull), "resume in caster at 90 percent");
+    p.mana = 200;
+    Check(!tick(), "no unnecessary drink at 40 percent");
+    p.maxMana = 300;
+    p.mana = 140;
+    Check(tick() && p.drinking && !p.eating, "reserve Wrath and bear even above 40 percent");
+    p.SetStandState(UNIT_STAND_STATE_STAND);
+    p.maxMana = 500;
+    p.level = 20;
+    p.cat = true;
+    p.mana = 200;
+    Check(!tick() && p.cat && guard.GetValue(&pull), "healthy cat at mana boundary");
+    p.mana = 199;
+    p.moving = true;
+    ai.casts.clear();
+    Check(tick() && !p.cat && tick() && !p.moving && !p.sitting, "unshift then stop moving");
+    Check(tick() && p.drinking && !p.eating && !guard.GetValue(&pull), "read hidden mana and drink before pulling");
+    p.combat = true;
+    Check(!action.Execute(event), "combat interrupts sitting");
+    p.combat = false;
+    p.mana = 450;
+    ai.mark = false;
+    Check(tick() && !p.sitting && tick() && ai.mark && tick() && p.cat && !tick(), "drink, buff, cat");
+    Check(ai.casts == std::vector<std::string>{"drink", "mark of the wild", "cat form"}, "no duplicate casts");
+
+    p.cat = false;
+    p.mana = 299;
+    Check(tick() && p.drinking && !p.cat, "do not spend the recovery reserve on cat");
+    p.SetStandState(UNIT_STAND_STATE_STAND);
+    p.mana = 300;
+    Check(tick() && p.cat && p.mana == 200 && !tick(), "safe projected mana after cat");
+    p.level = 60;
+    p.hp = 60;
+    p.mana = 500;
+    p.gcd = true;
+    Check(!tick() && p.cat, "do not eat during a short healing cooldown");
+    p.gcd = false;
+    p.mana = 0;
+    Check(tick() && !p.cat && tick() && p.drinking && p.eating, "low mana fallback above old food threshold");
+    p.mana = 500;
+    p.hp = 89;
+    Check(tick() && p.sitting, "wait for slower health recovery");
+    p.hp = 90;
+    Check(tick() && !p.sitting && tick() && p.cat, "recover cat after both resources");
+    p.hp = 40;
+    p.mana = 130;
+    Check(tick() && !p.cat && tick() && ai.casts.back() == "healing touch", "urgent healing before food");
+    p.hp = 100;
+    Check(tick() && p.drinking, "drink after urgent heal exhausts mana");
+    p.SetStandState(UNIT_STAND_STATE_STAND);
+    p.cat = true;
+    for (bool* excluded : {&p.group, &p.bg, &p.dungeon, &p.duel, &p.mounted, &ai.tank, &ai.enemy.controlled})
+    {
+        Check(action.isUseful(), "pending drink at zero mana");
+        *excluded = true;
+        Check(!action.Execute(event) && guard.GetValue(&drink) && guard.GetValue(&eat) &&
+            guard.GetValue(&pull) && p.cat, "release other strategies immediately");
+        *excluded = false;
+    }
+    ai.food = false;
+    Check(!tick() && guard.GetValue(&drink) && guard.GetValue(&pull), "honor disabled food strategy");
+    ai.food = true;
+    ai.freeItems = false;
+    Check(!tick() && p.cat, "no unshift when no water is available");
+    ai.water = true;
+    drink.SetDuration(24000);
+    ai.context.drink = &drink;
+    Check(tick() && !p.cat && tick() && action.GetDuration() == 24000 && !p.drinking, "use real supplies without item cheat");
+    ai.rations = true;
+    p.hp = 48;
+    eat.SetDuration(27000);
+    ai.context.food = &eat;
+    Check(tick() && action.GetDuration() == 27000 && !p.eating, "wait for the longer inventory action");
+    drink.SetDuration(30000);
+    Check(tick() && action.GetDuration() == 30000, "respect slower inventory drink");
+    ai.water = false;
+    Check(tick() && action.GetDuration() == 27000, "food alone when out of water");
 }
 
 static void CheckRecovery()
@@ -314,6 +457,7 @@ static void CheckRecovery()
 
 int main()
 {
+    CheckMeals();
     CheckRecovery();
     PlayerbotAI ai;
     Player& p = ai.player;

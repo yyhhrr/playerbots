@@ -32,6 +32,9 @@ namespace ai
         std::string getName() override { return "dps feral pve"; }
 
     private:
+#ifdef MANGOSBOT_ZERO
+        void InitNonCombatMultipliers(std::list<Multiplier*>& multipliers) override;
+#endif
         void InitCombatTriggers(std::list<TriggerNode*>& triggers) override;
         void InitNonCombatTriggers(std::list<TriggerNode*>& triggers) override;
         void InitReactionTriggers(std::list<TriggerNode*>& triggers) override;

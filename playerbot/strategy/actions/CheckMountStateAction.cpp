@@ -4,6 +4,9 @@
 #include "playerbot/strategy/values/PositionValue.h"
 #include "playerbot/ServerFacade.h"
 #include "playerbot/strategy/values/MountValues.h"
+#ifdef MANGOSBOT_ZERO
+#include "playerbot/strategy/druid/FeralLeveling.h"
+#endif
 #include "BattleGround/BattleGroundWS.h"
 #include "playerbot/TravelMgr.h"
 
@@ -254,6 +257,13 @@ bool CheckMountStateAction::Execute(Event& event)
 
 bool CheckMountStateAction::isUseful()
 {
+#ifdef MANGOSBOT_ZERO
+    // Solo ferals coordinate travel with recovery and their opener.
+    if (bot->getClass() == CLASS_DRUID && bot->GetLevel() >= 30 &&
+        (druid::UseFeralRecovery(ai, bot) ||
+            (ai->GetState() == BotState::BOT_STATE_COMBAT && druid::BlockStandardFeralAction(ai, bot))))
+        return false;
+#endif
     // do not use on vehicle
     if (ai->IsInVehicle())
         return false;

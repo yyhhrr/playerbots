@@ -2,10 +2,13 @@
 #include <ctime>
 #include <iostream>
 #include <string>
+#include <type_traits>
 #include <vector>
 
 using uint32 = unsigned;
 using ObjectGuid = unsigned;
+using GuidPosition = bool;
+struct ItemPrototype { uint32 ItemId; };
 enum class BotState { BOT_STATE_COMBAT, BOT_STATE_NON_COMBAT };
 enum class BotCheatMask { item };
 enum { UNIT_STAND_STATE_STAND };
@@ -41,6 +44,19 @@ struct Player : Unit
     bool cat = false, learnedCat = true, primalFury = false;
     bool sitting = false, travel = false, casting = false, gcd = false, silenced = false, charm = false;
     bool eating = false, drinking = false;
+    bool taxi = false, wet = false, transport = false, outdoors = true, allowed = true;
+    bool learnedTravel = true, hasItem = true, mountReady = true;
+    bool IsInWater() const { return wet; }
+    bool GetTransport() const { return transport; }
+    bool IsBeingTeleported() const { return false; }
+    bool IsMountAllowed() const { return allowed; }
+    Player* GetTerrain() { return this; }
+    bool IsOutdoors(float, float, float) const { return outdoors; }
+    float GetPositionX() const { return 0; }
+    float GetPositionY() const { return 0; }
+    float GetPositionZ() const { return 0; }
+    bool GetItemByEntry(uint32) const { return hasItem; }
+    bool IsSpellReady(uint32, const ItemPrototype*) const { return mountReady; }
     uint32 maxMana = 500;
     bool HasAura(uint32 id) const { return id == 24005 ? eating : id == 24355 && drinking; }
     void SetStandState(int) { sitting = eating = drinking = false; }
@@ -60,7 +76,7 @@ struct Player : Unit
     Player* GetMap() { return this; }
     bool IsDungeon() const { return dungeon; }
     bool IsMounted() const { return mounted; }
-    bool IsTaxiFlying() const { return false; }
+    bool IsTaxiFlying() const { return taxi; }
     bool IsInCombat() const { return combat; }
     int GetShapeshiftForm() const { return travel ? FORM_TRAVEL : bear ? FORM_BEAR : cat ? FORM_CAT : FORM_NONE; }
     bool IsSitState() const { return sitting; }
@@ -74,6 +90,7 @@ struct Player : Unit
     bool HasSpell(uint32 id) const
     {
         if (id == 16961 || id == 16958) return primalFury;
+        if (id == 783) return level >= 30 && learnedTravel;
         return id == 768 ? learnedCat && level >= 20 : id != 0;
     }
     uint32 GetPower(int power) const { return power == POWER_MANA ? mana : power == POWER_ENERGY ? energy : rage; }
@@ -91,18 +108,43 @@ struct Spell
 struct Facade
 {
     SpellEntry spells[14] = {{0}, {35}, {110}, {150}, {100}, {45}, {30}, {0}, {35}, {130}, {65}, {40}, {30}, {20}};
-    SpellEntry const* LookupSpellInfo(uint32 id) { return &spells[id == 24005 || id == 24355 ? 0 : id]; }
+    SpellEntry travel{50};
+    SpellEntry const* LookupSpellInfo(uint32 id) { return id == 783 ? &travel : &spells[id < 14 ? id : 0]; }
     bool IsInFront(Player* p, Unit*, uint32, int) { return p->facing; }
     void SetFacingTo(Player* p, Unit*) { p->facing = true; }
     bool isMoving(Unit* p) { return p->moving; }
 } sServerFacade;
 
+enum class TravelStatus { TRAVEL_STATUS_TRAVEL, TRAVEL_STATUS_READY, TRAVEL_STATUS_WORK, TRAVEL_STATUS_NONE };
+struct TravelTarget
+{
+    uint32 travelDistance = 0;
+    bool working = false, valid = true;
+    bool GetPosition() const { return valid; }
+    TravelStatus GetStatus() const
+    {
+        if (working) return TravelStatus::TRAVEL_STATUS_WORK;
+        return travelDistance ? TravelStatus::TRAVEL_STATUS_TRAVEL : TravelStatus::TRAVEL_STATUS_NONE;
+    }
+    float Distance(Player*) const { return float(travelDistance); }
+};
+struct MountValue
+{
+    uint32 id, speed;
+    bool valid = true;
+    const ItemPrototype* proto = nullptr;
+    uint32 GetSpellId() const { return id; }
+    uint32 GetSpeed(bool) const { return speed; }
+    bool IsValidLocation(Player*) const { return valid; }
+    const ItemPrototype* GetItemProto() const { return proto; }
+};
 struct Action;
 struct AiObjectContext
 {
     Action* drink = nullptr;
     Action* food = nullptr;
-    Action* GetAction(std::string name) { return name == "drink" ? drink : food; }
+    Action* mount = nullptr;
+    Action* GetAction(std::string name) { return name == "drink" ? drink : name == "food" ? food : mount; }
 };
 struct PlayerbotAI
 {
@@ -114,18 +156,36 @@ struct PlayerbotAI
     AiObjectContext context;
     AiObjectContext* GetAiObjectContext() { return &context; }
     bool food = false, freeItems = true, water = false, rations = false;
+    bool mount = false, attackers = false, failRide = false, grind = false;
+    TravelTarget trip;
+    uint32 rpgDistance = 0;
+    std::vector<MountValue> mounts;
+    template<class T> T Read(std::string key)
+    {
+        if constexpr (std::is_same_v<T, std::vector<MountValue>>) return mounts;
+        else if constexpr (std::is_same_v<T, TravelTarget*>) return &trip;
+        else if (key == "rpg target") return rpgDistance != 0;
+        else if (key == "has attackers") return attackers;
+        else if (key == "can move around") return true;
+        else if (key == "grind target") return static_cast<T>(2);
+        else return 0;
+    }
     bool HasCheat(BotCheatMask) const { return freeItems; }
     bool buffs = true, mark = true, thorns = true, omen = true, gift = false, shield = false, knowsOmen = false;
     bool HasStrategy(std::string name, BotState) const
     {
         if (name == "food") return food;
+        if (name == "mount") return mount;
+        if (name == "grind") return grind;
         return name == "dps feral pve" ? pve : name == "buff dps feral pve" ? buffs : tank;
     }
     bool HasSpell(std::string name) const { return Value("spell id", name) != 0; }
     std::vector<std::string> casts;
-    Unit* GetUnit(int) { return &enemy; }
+    Unit grindMob;
+    Unit* GetUnit(int id) { return id == 2 ? &grindMob : &enemy; }
     BotState GetState() const { return state; }
-    void RemoveShapeshift() { player.bear = player.cat = false; }
+    void RemoveShapeshift() { player.bear = player.cat = player.travel = false; }
+    void Unmount() { player.mounted = false; }
     bool HasAura(std::string name, Unit*) const
     {
         if (name == "mark of the wild") return mark;
@@ -140,6 +200,7 @@ struct PlayerbotAI
     uint32 Value(std::string key, std::string spell) const
     {
         if (key == "item count") return spell == "drink" ? water : rations;
+        if (key == "distance") return rpgDistance;
         if (key == "spell cast useful") return true;
         if (spell == "wrath") return 1;
         if (spell == "bear form" && knowsBear) return 2;
@@ -168,6 +229,21 @@ struct PlayerbotAI
             return player.cat && (clear || player.energy >= sServerFacade.spells[id].cost);
         if (result && (player.bear || player.cat)) *result = SPELL_FAILED_NOT_SHAPESHIFT;
         return !player.bear && !player.cat && (clear || player.mana >= sServerFacade.spells[id].cost);
+    }
+    bool CanCastSpell(uint32 id, Unit*, int, bool learned, void*, bool, bool, bool, SpellCastResult* result)
+    {
+        if (blocked || (learned && !player.HasSpell(id))) return false;
+        if (player.cat || player.bear) { *result = SPELL_FAILED_NOT_SHAPESHIFT; return false; }
+        return true;
+    }
+    bool CastSpell(uint32 id, Player*, void*, bool, uint32* duration)
+    {
+        if (failRide || player.cat || player.bear || player.combat) return false;
+        if (id == 783) { player.travel = true; player.mana -= sServerFacade.travel.cost; }
+        else player.mounted = true;
+        casts.push_back(std::to_string(id));
+        *duration = id == 783 ? 1500 : 3000;
+        return true;
     }
     bool AddAura(Player* target, uint32 id)
     {
@@ -231,6 +307,8 @@ struct Action
     Action(PlayerbotAI* a, const char* n) : ai(a), bot(&a->player), name(n) {}
     std::string getName() const { return name; }
     uint32 GetDuration() const { return duration; }
+    bool possible = true;
+    bool isPossible() const { return possible; }
     virtual bool isUseful() = 0;
     virtual NextAction** getPrerequisites() = 0;
     virtual bool Execute(Event&) = 0;
@@ -243,7 +321,7 @@ struct Multiplier
     Multiplier(PlayerbotAI* a, const char*) : ai(a), bot(&a->player) {}
     virtual float GetValue(Action*) = 0;
 };
-#define AI_VALUE(type, key) 0
+#define AI_VALUE(type, key) ai->Read<type>(key)
 #define AI_VALUE2(type, key, name) ai->Value(key, name)
 #include "feral_leveling.inc"
 struct OldAttack : Action
@@ -262,6 +340,141 @@ namespace ai
 static void Check(bool ok, const char* message)
 {
     if (!ok) { std::cerr << message << '\n'; std::exit(EXIT_FAILURE); }
+}
+
+static void CheckTravel()
+{
+    PlayerbotAI ai;
+    Player& p = ai.player;
+    p.level = 29;
+    p.mana = p.maxMana;
+    ai.state = BotState::BOT_STATE_NON_COMBAT;
+    ai.mount = ai.food = true;
+    ai.enemy.alive = false;
+    ai.mounts = {{783, 39}, {1001, 59}};
+    ai::druid::FeralLevelingTrigger trigger(&ai);
+    ai::druid::FeralLevelingAction action(&ai);
+    ai::druid::StandardFeralAction<OldAttack> old(&ai, "claw");
+    ai::druid::StandardFeralBuff<OldAttack> legacy(&ai, "thorns");
+    ai::druid::FeralRecoveryMultiplier guard(&ai);
+    OldAttack drink(&ai, "drink"), pull(&ai, "attack anything");
+    Event event;
+    auto tick = [&]() { return trigger.IsActive() && action.isUseful() && action.Execute(event); };
+    ai.trip.travelDistance = 200;
+    Check(tick() && p.cat && !tick(), "stay cat below 30");
+    p.level = 30;
+    ai.trip.travelDistance = 30;
+    Check(!tick() && p.cat, "30 yards stays cat");
+    ai.trip.travelDistance = 31;
+    p.mana = 349;
+    Check(!tick() && p.cat, "reserve mana for arrival before spending on travel");
+    p.mana = 350;
+    p.moving = true;
+    Check(tick() && p.travel && p.moving && p.mana == 300, "instant travel without stopping at 31");
+    ai.thorns = false;
+    Check(!tick() && p.travel && !legacy.isUseful(), "defer routine buff until arrival");
+    ai.thorns = true;
+    p.mana = 125;
+    Check(!guard.GetValue(&pull) && tick() && !p.travel && tick() && !p.moving && tick() && p.drinking,
+        "recover hidden mana while traveling");
+    p.mana = 450;
+    ai.casts.clear();
+    ai.trip.travelDistance = 100;
+    Check(tick() && !p.sitting && tick() && p.travel &&
+        ai.casts == std::vector<std::string>{"783"}, "direct departure after drinking, no cat detour");
+    ai.trip.travelDistance = 30;
+    Check(tick() && !p.travel && tick() && p.cat, "enter cat near destination");
+    p.level = 40;
+    p.mana = 500;
+    ai.trip.travelDistance = 80;
+    Check(tick() && p.travel, "80 yards uses travel instead of riding");
+    ai.trip.travelDistance = 81;
+    Check(!tick() && p.travel, "no switching an active travel form for a mount");
+    ai.trip.travelDistance = 0;
+    ai.trip.working = true;
+    Check(tick() && !p.travel, "leave travel at work area");
+    ai.trip.working = false;
+    ai.rpgDistance = 81;
+    ai.casts.clear();
+    Check(tick() && p.mounted && ai.casts == std::vector<std::string>{"1001"}, "ride directly on long NPC trip");
+    ai.rpgDistance = 55;
+    ai.mark = false;
+    Check(!tick() && p.mounted && !old.isUseful() && !legacy.isUseful() && !guard.GetValue(&drink),
+        "keep riding through middle band with legacy actions isolated");
+    ai.mark = true;
+    ai.grind = true;
+    Check(tick() && !p.mounted && tick() && p.cat && !tick(), "grind near destination in cat");
+    ai.grind = false;
+    ai.rpgDistance = 0;
+    ai.trip.travelDistance = 400;
+    ai.trip.valid = false;
+    Check(!tick() && p.cat, "no departure with missing destination coordinates");
+    ai.trip.valid = true;
+    p.level = 60;
+    ai.mounts.push_back({1002, 99});
+    p.moving = true;
+    Check(tick() && !p.moving && p.cat, "stop before mounting without unshifting");
+    p.group = true;
+    Check(!action.Execute(event) && p.cat && old.isUseful() && legacy.isUseful(), "join group before mount");
+    p.group = false;
+    Check(tick() && p.mounted && ai.casts.back() == "1002", "prefer fastest available mount");
+    p.mana = 0;
+    Check(tick() && !p.mounted && tick() && p.drinking, "zero mana while mounted");
+    p.mana = 500;
+    Check(tick() && tick() && p.mounted, "remount after recovery");
+    p.hp = 55;
+    Check(tick() && !p.mounted && tick() && ai.casts.back() == "healing touch", "dismount to heal");
+    p.hp = 100;
+    Check(tick() && p.mounted, "resume journey after healing");
+    ai.state = BotState::BOT_STATE_COMBAT;
+    ai.enemy.alive = p.combat = true;
+    Check(!old.isUseful() && tick() && !p.mounted && tick() && p.cat, "mounted combat starts with dismount then cat");
+    p.combat = ai.enemy.alive = false;
+    ai.state = BotState::BOT_STATE_NON_COMBAT;
+    p.mana = 500;
+    for (bool* skip : {&p.wet, &p.transport, &p.taxi, &p.bg, &p.dungeon, &p.duel, &p.gcd, &ai.blocked, &ai.attackers})
+    {
+        *skip = true;
+        Check(!tick() && p.cat, "unsafe or unavailable mount never clears cat");
+        *skip = false;
+    }
+    p.outdoors = false;
+    Check(!tick() && p.cat, "indoors");
+    p.outdoors = true;
+    ai.mount = false;
+    Check(!tick() && p.cat, "mount strategy disabled");
+    ai.mount = true;
+    p.mountReady = false;
+    Check(tick() && p.travel, "unavailable mount falls back to travel");
+    ai.state = BotState::BOT_STATE_COMBAT;
+    ai.enemy.alive = true;
+    NextAction** pre = action.getPrerequisites();
+    Check(pre && pre[0]->name == "caster form", "travel form combat exit");
+    delete pre[0];
+    delete[] pre;
+    ai.RemoveShapeshift();
+    Check(tick() && p.cat, "travel form hands combat to cat");
+    ai.enemy.alive = false;
+    ai.state = BotState::BOT_STATE_NON_COMBAT;
+    p.mountReady = true;
+    p.learnedTravel = false;
+    ai.mounts = {{1002, 99, false}};
+    Check(!tick() && p.cat, "invalid mount location preserves cat");
+    ItemPrototype item{1234};
+    ai.mounts.push_back({1001, 59, true, &item});
+    p.hasItem = false;
+    Check(!tick() && p.cat, "missing item preserves cat");
+    p.hasItem = true;
+    OldAttack itemAction(&ai, "use id::1234");
+    itemAction.SetDuration(3000);
+    ai.context.mount = &itemAction;
+    itemAction.possible = false;
+    Check(!tick() && p.cat, "an unusable mount item does not clear cat");
+    itemAction.possible = true;
+    Check(tick() && !p.cat && action.GetDuration() == 3000, "use inventory mount");
+    ai.mounts = {{1001, 59}};
+    p.cat = ai.failRide = true;
+    Check(!tick() && !p.cat && tick() && p.cat && !tick(), "failed cast backs off after returning to cat");
 }
 
 static void CheckMeals()
@@ -339,7 +552,7 @@ static void CheckMeals()
     Check(tick() && p.drinking, "drink after urgent heal exhausts mana");
     p.SetStandState(UNIT_STAND_STATE_STAND);
     p.cat = true;
-    for (bool* excluded : {&p.group, &p.bg, &p.dungeon, &p.duel, &p.mounted, &ai.tank, &ai.enemy.controlled})
+    for (bool* excluded : {&p.group, &p.bg, &p.dungeon, &p.duel, &p.taxi, &ai.tank, &ai.enemy.controlled})
     {
         Check(action.isUseful(), "pending drink at zero mana");
         *excluded = true;
@@ -416,7 +629,7 @@ static void CheckRecovery()
     ai.gift = ai.shield = true;
     Check(!trigger.IsActive() && !action.isUseful(), "respect conflicts and untrained Omen");
     ai.gift = ai.shield = false;
-    for (bool* excluded : {&p.group, &p.bg, &p.dungeon, &p.duel, &p.mounted, &ai.tank})
+    for (bool* excluded : {&p.group, &p.bg, &p.dungeon, &p.duel, &p.taxi, &ai.tank})
     {
         Check(action.isUseful(), "pending buff");
         *excluded = true;
@@ -457,6 +670,7 @@ static void CheckRecovery()
 
 int main()
 {
+    CheckTravel();
     CheckMeals();
     CheckRecovery();
     PlayerbotAI ai;
@@ -482,7 +696,7 @@ int main()
         Check(trigger.IsActive() == active && oldWrath.isUseful() == !active, "level gate and isolation");
     }
     p.level = 14;
-    for (bool* excluded : {&p.bg, &p.group, &p.dungeon, &p.duel, &p.mounted, &ai.tank})
+    for (bool* excluded : {&p.bg, &p.group, &p.dungeon, &p.duel, &p.taxi, &ai.tank})
     {
         Check(action.isUseful() && !oldWrath.isUseful(), "queued solo action");
         *excluded = true;
@@ -556,12 +770,12 @@ int main()
     Check(!trigger.IsActive() && DefaultFeralTank(&p) && old.isUseful(), "cat form not trained");
     p.learnedCat = true;
     Check(PreferSoloFeralCat(&p) && !DefaultFeralTank(&p), "solo cat despite Primal Fury");
-    for (bool* excluded : {&p.bg, &p.group, &p.dungeon, &p.duel, &p.mounted, &ai.tank})
+    for (bool* excluded : {&p.bg, &p.group, &p.dungeon, &p.duel, &p.taxi, &ai.tank})
     {
         Check(action.isUseful() && !old.isUseful(), "solo queue and isolation");
         *excluded = true;
         Check(!trigger.IsActive() && !action.Execute(event) && old.isUseful(), "release old strategy immediately");
-        if (excluded != &p.mounted && excluded != &ai.tank)
+        if (excluded != &p.taxi && excluded != &ai.tank)
             Check(DefaultFeralTank(&p), "retain initial tank spec outside solo");
         *excluded = false;
     }

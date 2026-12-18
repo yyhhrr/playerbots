@@ -1,9 +1,11 @@
 #pragma once
 
 #include "playerbot/ServerFacade.h"
+#include "playerbot/TravelMgr.h"
 #include "playerbot/strategy/Action.h"
 #include "playerbot/strategy/Multiplier.h"
 #include "playerbot/strategy/Trigger.h"
+#include "playerbot/strategy/values/MountValues.h"
 
 namespace ai
 {
@@ -15,7 +17,7 @@ namespace druid
     {
         return bot->GetLevel() >= 10 && bot->GetLevel() <= 60 && (bot->GetLevel() < 20 || bot->HasSpell(768)) &&
             bot->IsInWorld() && !bot->GetGroup() &&
-            !bot->InBattleGround() && !bot->GetMap()->IsDungeon() && !bot->IsMounted() &&
+            !bot->InBattleGround() && !bot->GetMap()->IsDungeon() &&
             !bot->IsTaxiFlying() && bot->IsAlive() && !bot->duel;
     }
 
@@ -38,7 +40,8 @@ namespace druid
             return false;
         AiObjectContext* context = ai->GetAiObjectContext();
         Unit* target = ai->GetUnit(AI_VALUE(ObjectGuid, "current target"));
-        return !target || IsLevelingTarget(bot, target);
+        return !target || IsLevelingTarget(bot, target) ||
+            (!target->IsAlive() && (bot->IsMounted() || bot->GetShapeshiftForm() == FORM_TRAVEL));
     }
 
     // Keep legacy actions and their prerequisites out even when the leveling
@@ -72,11 +75,12 @@ namespace druid
         return id && bot->HasSpell(id) ? sServerFacade.LookupSpellInfo(id) : nullptr;
     }
 
-    inline bool NeedsFeralDrink(PlayerbotAI* ai, Player* bot)
+    inline bool NeedsFeralDrink(PlayerbotAI* ai, Player* bot, uint32 travelCost = 0)
     {
         // HasMana() only checks the visible resource. Zero mana is also
         // significant, even though the generic "has mana" value is false.
-        uint32 const mana = bot->GetPower(POWER_MANA);
+        uint32 const current = bot->GetPower(POWER_MANA);
+        uint32 const mana = current > travelCost ? current - travelCost : 0;
         uint32 const maxMana = bot->GetMaxPower(POWER_MANA);
         if (!maxMana || mana * 100 >= maxMana * 90)
             return false;
@@ -93,10 +97,46 @@ namespace druid
         // Leave enough for the next heal and shift. Cap the requirement at
         // what a cat can have after shifting from the drinking target.
         uint32 const shift = cost("cat form");
-        bool const inCat = bot->GetShapeshiftForm() == FORM_CAT;
+        bool const inCat = !travelCost && bot->GetShapeshiftForm() == FORM_CAT;
         uint32 const projected = inCat ? mana : (mana > shift ? mana - shift : 0);
         return projected < floor || (projected < shift + cost("rejuvenation") &&
             (projected + shift) * 100 < maxMana * 90);
+    }
+
+    inline bool FeralEnRoute(Player* bot)
+    {
+        return bot->IsMounted() || bot->GetShapeshiftForm() == FORM_TRAVEL;
+    }
+
+    inline constexpr float CatDistance = 30.0f, TravelFormDistance = 80.0f;
+
+    // Distance to an actual journey, not just a nearby potential interaction.
+    // A missing destination must not cancel an existing ride.
+    inline float FeralTravelDistance(PlayerbotAI* ai, Player* bot)
+    {
+        AiObjectContext* context = ai->GetAiObjectContext();
+        if (IsLevelingTarget(bot, ai->GetUnit(AI_VALUE(ObjectGuid, "current target"))))
+            return 0;
+        float distance = -1;
+        if (ai->HasStrategy("guard", BotState::BOT_STATE_NON_COMBAT))
+            distance = AI_VALUE2(float, "distance", "position_guard");
+        else if (ai->HasStrategy("stay", BotState::BOT_STATE_NON_COMBAT))
+            distance = AI_VALUE2(float, "distance", "position_stay");
+        else
+        {
+            TravelTarget* trip = AI_VALUE(TravelTarget*, "travel target");
+            if (trip && trip->GetPosition() && (trip->GetStatus() == TravelStatus::TRAVEL_STATUS_TRAVEL ||
+                trip->GetStatus() == TravelStatus::TRAVEL_STATUS_READY))
+                distance = trip->Distance(bot);
+            else if (AI_VALUE(GuidPosition, "rpg target"))
+                distance = AI_VALUE2(float, "distance", "rpg target");
+            else if (trip && trip->GetStatus() == TravelStatus::TRAVEL_STATUS_WORK)
+                return 0;
+        }
+        if (distance <= sPlayerbotAIConfig.sightDistance && ai->HasStrategy("grind", BotState::BOT_STATE_NON_COMBAT) &&
+            IsLevelingTarget(bot, ai->GetUnit(AI_VALUE(ObjectGuid, "grind target"))))
+            return 0;
+        return distance;
     }
 
     // Only the solo rotation may initiate a meal. Do not select a fresh
@@ -162,7 +202,10 @@ namespace druid
             if (!UseFeralRecovery(ai, bot) || bot->IsInCombat())
                 return false;
             if (bot->GetHealthPercent() < sPlayerbotAIConfig.almostFullHealth ||
-                bot->GetShapeshiftForm() != (bot->GetLevel() < 20 ? FORM_NONE : FORM_CAT))
+                FeralEnRoute(bot) || bot->GetShapeshiftForm() != (bot->GetLevel() < 20 ? FORM_NONE : FORM_CAT))
+                return true;
+            if (bot->GetLevel() >= 30 && ai->HasStrategy("mount", BotState::BOT_STATE_NON_COMBAT) &&
+                FeralTravelDistance(ai, bot) > CatDistance)
                 return true;
             if (ai->HasStrategy("food", BotState::BOT_STATE_NON_COMBAT) &&
                 (bot->IsSitState() || NeedsFeralDrink(ai, bot)))
@@ -209,6 +252,11 @@ namespace druid
             SetDuration(sPlayerbotAIConfig.reactDelay);
             switch (step)
             {
+                case Step::Dismount:
+                    ai->Unmount();
+                    return true;
+                case Step::Depart:
+                    return Depart();
                 case Step::Caster:
                     ai->RemoveShapeshift();
                     return true;
@@ -245,8 +293,12 @@ namespace druid
         }
 
     private:
-        enum class Step { None, Caster, Wrath, Bear, Maul, Heal, Hot, Buff, Rest, Cat, Unstealth, Fire, Fury, Claw, Bite };
+        enum class Step { None, Caster, Wrath, Bear, Maul, Heal, Hot, Buff, Rest, Cat, Unstealth, Fire, Fury, Claw, Bite,
+            Dismount, Depart };
 
+        uint32 rideSpell = 0;
+        Action* rideItem = nullptr;
+        time_t retryMount = 0, retryTravel = 0;
         const char* buffName = nullptr;
         ObjectGuid approachTarget;
         time_t pullStarted = 0;
@@ -381,6 +433,102 @@ namespace druid
             return true;
         }
 
+        bool CanRideHere()
+        {
+            return !bot->IsInWater() && !bot->GetTransport() && !bot->IsBeingTeleported() &&
+                bot->GetMap()->IsMountAllowed() &&
+                bot->GetMap()->GetTerrain()->IsOutdoors(bot->GetPositionX(), bot->GetPositionY(), bot->GetPositionZ());
+        }
+
+        bool CanStartRide(uint32 id, bool learned)
+        {
+            auto spell = sServerFacade.LookupSpellInfo(id);
+            if (!spell || bot->HasGCD(spell))
+                return false;
+            SpellCastResult result = SPELL_CAST_OK;
+            return ai->CanCastSpell(id, bot, 0, learned, nullptr, false, false, false, &result) ||
+                (bot->GetShapeshiftForm() != FORM_NONE &&
+                    (result == SPELL_FAILED_NOT_SHAPESHIFT || result == SPELL_FAILED_ONLY_SHAPESHIFT));
+        }
+
+        bool SelectRide()
+        {
+            if (bot->GetLevel() < 30 || !ai->HasStrategy("mount", BotState::BOT_STATE_NON_COMBAT) ||
+                AI_VALUE(bool, "has attackers") || AI_VALUE(bool, "has enemy player targets"))
+                return false;
+            float const distance = FeralTravelDistance(ai, bot);
+            if (distance <= CatDistance || !CanRideHere() || !AI_VALUE(bool, "can move around"))
+                return false;
+
+            rideSpell = 0;
+            rideItem = nullptr;
+            if (distance > TravelFormDistance && bot->GetLevel() >= 40 && time(nullptr) >= retryMount)
+            {
+                uint32 bestSpeed = 0;
+                for (auto& mount : AI_VALUE(std::vector<MountValue>, "mount list"))
+                {
+                    uint32 const id = mount.GetSpellId();
+                    uint32 const speed = mount.GetSpeed(false);
+                    if (id == 783 || speed <= bestSpeed || !mount.IsValidLocation(bot))
+                        continue;
+                    auto proto = mount.GetItemProto();
+                    Action* use = nullptr;
+                    if (proto)
+                    {
+                        use = ai->GetAiObjectContext()->GetAction("use id::" + std::to_string(proto->ItemId));
+                        if (!bot->GetItemByEntry(proto->ItemId) || !use || !use->isPossible())
+                            continue;
+                    }
+                    if (!bot->IsSpellReady(id, proto) || !CanStartRide(id, !proto))
+                        continue;
+                    bestSpeed = speed;
+                    rideSpell = id;
+                    rideItem = use;
+                }
+                if (rideSpell)
+                    return true;
+            }
+            // Instant Travel Form is only worthwhile if we can still afford
+            // the recovery and Cat Form at the other end of this trip.
+            if (time(nullptr) < retryTravel || !bot->HasSpell(783))
+                return false;
+            auto travel = sServerFacade.LookupSpellInfo(783);
+            if (!travel || NeedsFeralDrink(ai, bot, Spell::CalculatePowerCost(travel, bot)) ||
+                !CanStartRide(783, true))
+                return false;
+            rideSpell = 783;
+            return true;
+        }
+
+        bool Depart()
+        {
+            if (rideSpell != 783 && sServerFacade.isMoving(bot))
+            {
+                ai->StopMoving();
+                return true; // Revalidate after stopping, before losing Cat Form.
+            }
+            if (bot->GetShapeshiftForm() != FORM_NONE)
+                ai->RemoveShapeshift();
+            uint32 duration = sPlayerbotAIConfig.globalCoolDown;
+            bool success;
+            if (rideItem)
+            {
+                Event event;
+                success = rideItem->Execute(event);
+                if (success)
+                    duration = rideItem->GetDuration();
+            }
+            else
+                success = ai->CastSpell(rideSpell, bot, nullptr, false, &duration);
+            if (!success)
+            {
+                (rideSpell == 783 ? retryTravel : retryMount) = time(nullptr) + 30;
+                return false;
+            }
+            SetDuration(duration);
+            return true;
+        }
+
         Step Recovery(bool cat)
         {
             if (!UseFeralRecovery(ai, bot) || bot->IsInCombat() || bot->IsNonMeleeSpellCasted(false) ||
@@ -390,6 +538,16 @@ namespace druid
             if (bot->IsSitState())
                 return supplies && (bot->HasAura(Drink) || bot->HasAura(Food)) ? Step::Rest : Step::None;
             auto const form = bot->GetShapeshiftForm();
+            if (FeralEnRoute(bot))
+            {
+                float const distance = FeralTravelDistance(ai, bot);
+                bool const arrive = distance >= 0 && distance <= CatDistance;
+                bool const recover = bot->GetHealthPercent() < sPlayerbotAIConfig.mediumHealth ||
+                    (supplies && bot->GetPowerPercent(POWER_MANA) < sPlayerbotAIConfig.mediumMana && HasSupply("drink"));
+                if (!arrive && !recover && !bot->GetTransport() && !AI_VALUE(bool, "has attackers"))
+                    return Step::None;
+                return bot->IsMounted() ? Step::Dismount : Step::Caster;
+            }
             if (form != FORM_NONE && form != FORM_CAT && form != FORM_BEAR && form != FORM_DIREBEAR)
                 return Step::None;
             bool const shifted = form != FORM_NONE;
@@ -434,6 +592,8 @@ namespace druid
                     }
                 }
             }
+            if (cat && hp >= sPlayerbotAIConfig.mediumHealth && SelectRide())
+                return Step::Depart;
             if (cat && form != FORM_CAT && CanRecoverWith("cat form", 0, false))
                 return shifted ? Step::Caster : Step::Cat;
             return Step::None;
@@ -452,6 +612,8 @@ namespace druid
             Unit* target = CurrentTarget();
             if (ai->GetState() != BotState::BOT_STATE_COMBAT || !IsLevelingTarget(bot, target))
                 return Step::None;
+            if (bot->IsMounted())
+                return Step::Dismount;
             if (cat)
                 return CatCombat(target);
 

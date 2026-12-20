@@ -219,10 +219,9 @@ public:
     std::map<ClassRacePair, uint32> fixedClassRaceCounts;
     uint32 levelProbability[DEFAULT_MAX_LEVEL + 1];
     ClassSpecs classSpecs[MAX_CLASSES];
-#ifdef MANGOSBOT_ZERO
+    // Keep this member in the shared layout. Only PlayerBots defines MANGOSBOT_ZERO.
     // Temporary allocations indexed by available points, outside the pool of final specs.
     std::vector<TalentSpec> feralLevelingTalents;
-#endif
     GlyphPrioritySpecMap glyphPriorityMap[MAX_CLASSES];
     bool gearProgressionSystemEnabled;
     uint32 gearProgressionSystemItemLevels[MAX_GEAR_PROGRESSION_LEVEL][2];

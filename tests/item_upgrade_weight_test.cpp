@@ -14,13 +14,14 @@ using uint32 = std::uint32_t;
 using uint64 = std::uint64_t;
 using int32 = std::int32_t;
 
-// Simulate weapon slots and a bag; compile the real usage decision below.
+// Simulate equipment slots and a bag; compile the real usage decision below.
 enum { ITEM_QUALITY_POOR, ITEM_QUALITY_NORMAL };
-enum { INVTYPE_NON_EQUIP, INVTYPE_WEAPON, INVTYPE_TABARD, INVTYPE_2HWEAPON, INVTYPE_HOLDABLE, INVTYPE_SHIELD };
+enum { INVTYPE_NON_EQUIP, INVTYPE_WEAPON, INVTYPE_TABARD, INVTYPE_2HWEAPON, INVTYPE_HOLDABLE, INVTYPE_SHIELD, INVTYPE_FINGER, INVTYPE_TRINKET };
 enum { ITEM_CLASS_CONTAINER, ITEM_CLASS_WEAPON, ITEM_CLASS_ARMOR, ITEM_CLASS_QUIVER };
 enum { ITEM_SUBCLASS_CONTAINER, ITEM_SUBCLASS_AMMO_POUCH };
 enum { CLASS_WARRIOR = 1, CLASS_HUNTER = 3, CLASS_PRIEST = 5, CLASS_SHAMAN = 7, CLASS_MAGE = 8, CLASS_WARLOCK = 9, CLASS_DRUID = 11, NULL_SLOT = 255 };
 enum { INVENTORY_SLOT_BAG_0 = 255, EQUIPMENT_SLOT_MAINHAND = 15, EQUIPMENT_SLOT_OFFHAND = 16 };
+enum { EQUIPMENT_SLOT_FINGER1 = 10, EQUIPMENT_SLOT_FINGER2, EQUIPMENT_SLOT_TRINKET1, EQUIPMENT_SLOT_TRINKET2 };
 enum { ITEM_FIELD_DURABILITY, ITEM_FIELD_MAXDURABILITY };
 enum class WeaponAttackType { RANGED_ATTACK };
 enum ItemSubclassWeapon { ITEM_SUBCLASS_WEAPON_GUN, ITEM_SUBCLASS_WEAPON_BOW, ITEM_SUBCLASS_WEAPON_CROSSBOW, ITEM_SUBCLASS_WEAPON_STAFF };
@@ -98,6 +99,7 @@ struct Player
     PlayerbotAI ai;
     Item* mainHand = nullptr;
     Item* offHand = nullptr;
+    std::array<Item*, 4> accessories{};
     const ItemPrototype* unseenItem = nullptr;
     uint8 clazz = CLASS_WARRIOR;
     std::string spec;
@@ -107,17 +109,22 @@ struct Player
     PlayerbotAI* GetPlayerbotAI() { return &ai; }
     uint8 getClass() const { return clazz; }
     InventoryResult CanUseItem(const ItemPrototype* proto) const { return proto && proficiency ? EQUIP_ERR_OK : EQUIP_ERR_CANT_USE_ITEM; }
-    InventoryResult CanEquipItem(uint8, uint16& dest, Item* item, bool, bool directAction) const
+    InventoryResult CanEquipItem(uint8 slot, uint16& dest, Item* item, bool, bool directAction) const
     {
         const ItemPrototype* proto = item ? item->GetProto() : unseenItem;
         if (proto && proto->InventoryType == INVTYPE_2HWEAPON && offHand && (!directAction || !offhandStorage))
             return EQUIP_ERR_CANT_USE_ITEM;
-        dest = EQUIPMENT_SLOT_MAINHAND;
+        dest = slot == NULL_SLOT ? EQUIPMENT_SLOT_MAINHAND : slot;
         return EQUIP_ERR_OK;
     }
     Item* GetWeaponForAttack(WeaponAttackType, bool, bool) const { return nullptr; }
-    Item* GetItemByPos(uint16) const { return mainHand; }
-    Item* GetItemByPos(uint8, uint8 slot) const { return slot == EQUIPMENT_SLOT_OFFHAND ? offHand : mainHand; }
+    Item* GetItemByPos(uint16 dest) const { return GetItemByPos(INVENTORY_SLOT_BAG_0, uint8(dest)); }
+    Item* GetItemByPos(uint8, uint8 slot) const
+    {
+        if (slot >= EQUIPMENT_SLOT_FINGER1 && slot <= EQUIPMENT_SLOT_TRINKET2)
+            return accessories[slot - EQUIPMENT_SLOT_FINGER1];
+        return slot == EQUIPMENT_SLOT_OFFHAND ? offHand : mainHand;
+    }
 };
 
 struct RandomPlayerbotMgr
@@ -130,6 +137,7 @@ struct RandomPlayerbotMgr
 
 struct ItemUsageValue
 {
+    static uint8 PreferredRingOrTrinketSlot(Player*, const ItemPrototype*);
     static bool UsesCasterStaffComparison(Player*);
     static Item* GetOffhandDisplacedByCasterStaff(Player*, const ItemPrototype*);
     static ItemUsage QueryItemUsageForEquip(ItemQualifier&, Player*);
@@ -258,6 +266,57 @@ namespace
         Check(usage(white) == ItemUsage::ITEM_USAGE_NONE, "normal weapon proficiency still applies when replacing gray gear");
     }
 
+    void CheckPairedSlots(uint32 type, uint8 first, uint8 second)
+    {
+        Player bot;
+        ItemPrototype high{100, ITEM_QUALITY_NORMAL, 21, type, ITEM_CLASS_ARMOR};
+        ItemPrototype low{70, ITEM_QUALITY_NORMAL, 22, type, ITEM_CLASS_ARMOR};
+        ItemPrototype middle{85, ITEM_QUALITY_NORMAL, 23, type, ITEM_CLASS_ARMOR};
+        ItemPrototype next{80, ITEM_QUALITY_NORMAL, 24, type, ITEM_CLASS_ARMOR};
+        Item strong{&high}, weak{&low, 1}, candidate{&middle}, other{&next};
+        Item*& left = bot.accessories[first - EQUIPMENT_SLOT_FINGER1];
+        Item*& right = bot.accessories[second - EQUIPMENT_SLOT_FINGER1];
+        const auto slot = [&]() { return ItemUsageValue::PreferredRingOrTrinketSlot(&bot, &middle); };
+        const auto usage = [&](Item& item, bool inBag = true)
+        {
+            bot.ai.context.inventory.clear();
+            bot.unseenItem = item.GetProto();
+            if (inBag)
+                bot.ai.context.inventory.push_back(&item);
+            ItemQualifier qualifier(&item);
+            return ItemUsageValue::QueryItemUsageForEquip(qualifier, &bot);
+        };
+
+        Check(slot() == first, "both slots empty selects the first slot");
+        left = &strong;
+        Check(slot() == second && usage(candidate) == ItemUsage::ITEM_USAGE_EQUIP, "fill an empty second slot");
+        right = &strong;
+        left = nullptr;
+        Check(slot() == first, "fill an empty first slot");
+        left = &weak;
+        Check(slot() == first, "replace the weaker first item despite its enchant");
+        std::swap(left, right);
+        Check(slot() == second, "replace the weaker second item despite its enchant");
+        Check(usage(candidate) == ItemUsage::ITEM_USAGE_EQUIP, "an intermediate bag item upgrades the weaker slot");
+        Check(usage(candidate, false) == ItemUsage::ITEM_USAGE_EQUIP, "unseen loot uses the same slot");
+        bot.ai.context.forcedItem = low.ItemId;
+        Check(slot() == first && usage(candidate) == ItemUsage::ITEM_USAGE_NONE, "protect a forced item and reject a downgrade to the other slot");
+        bot.ai.context.forcedItem = 0;
+        Check(usage(other) == ItemUsage::ITEM_USAGE_EQUIP, "a second bag item initially qualifies");
+        right = &candidate;
+        Check(usage(other) == ItemUsage::ITEM_USAGE_NONE, "after an upgrade a weaker candidate no longer qualifies");
+        right = &weak;
+        weak.randomProperty = 1;
+        Check(slot() == first, "random properties can reverse the preferred slot");
+        weak.randomProperty = 0;
+        high.weight = low.weight = 0;
+        Check(slot() == first, "exact ties are stable");
+        low.ItemLevel = 10;
+        Check(slot() == first, "keep the higher item level on a score and quality tie");
+        high.Quality++;
+        Check(slot() == second, "quality breaks a score tie before item level");
+    }
+
     void CheckCasterStaffUsage()
     {
         const ItemPrototype mainProto{70, ITEM_QUALITY_NORMAL, 11};
@@ -327,6 +386,8 @@ int main()
     CheckScorer("equipment", [&](ItemQualifier& item) { return sRandomItemMgr.ItemStatWeight(&bot, item); });
     CheckScorer("exchange", [&](ItemQualifier& item) { return ItemWeight(&bot, 3, item); });
     CheckAutomaticWeaponUsage();
+    CheckPairedSlots(INVTYPE_FINGER, EQUIPMENT_SLOT_FINGER1, EQUIPMENT_SLOT_FINGER2);
+    CheckPairedSlots(INVTYPE_TRINKET, EQUIPMENT_SLOT_TRINKET1, EQUIPMENT_SLOT_TRINKET2);
     CheckCasterStaffUsage();
 
     const ItemPrototype proto{100};

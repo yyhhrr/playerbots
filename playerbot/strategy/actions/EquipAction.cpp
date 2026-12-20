@@ -229,7 +229,8 @@ void EquipAction::EquipItem(PlayerbotAI* ai, Player* requester, Item* item, bool
     uint32 itemId = item->GetProto()->ItemId;
 
     uint16 dest;
-    InventoryResult result = bot->CanEquipItem(NULL_SLOT, dest, item, !item->IsBag());
+    const uint8 targetSlot = ItemUsageValue::PreferredRingOrTrinketSlot(bot, item->GetProto());
+    InventoryResult result = bot->CanEquipItem(targetSlot, dest, item, !item->IsBag());
 
     Item* oldItem = nullptr;
     Item* oldOffhand = nullptr;
@@ -241,7 +242,19 @@ void EquipAction::EquipItem(PlayerbotAI* ai, Player* requester, Item* item, bool
             oldOffhand = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, EQUIPMENT_SLOT_OFFHAND);
     }
 
-    if (item->GetProto()->InventoryType == INVTYPE_AMMO)
+    if (targetSlot != NULL_SLOT)
+    {
+        // Auto-equip would select the first occupied slot again.
+        if (result != EQUIP_ERR_OK)
+        {
+            bot->SendEquipError(result, item, nullptr);
+            return;
+        }
+        bot->SwapItem(item->GetPos(), dest);
+        if (bot->GetItemByPos(dest) != item)
+            return;
+    }
+    else if (item->GetProto()->InventoryType == INVTYPE_AMMO)
     {
         bot->SetAmmo(itemId);
     }
@@ -377,15 +390,7 @@ bool EquipUpgradesAction::Execute(Event& event)
     Item* oldMainhand = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, EQUIPMENT_SLOT_MAINHAND);
     Item* oldOffhand = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, EQUIPMENT_SLOT_OFFHAND);
     const bool compareCasterHands = ItemUsageValue::UsesCasterStaffComparison(bot);
-    if (compareCasterHands)
-    {
-        // Evaluate staves against both occupied slots, with a fresh bag scan.
-        FindItemsByClassVisitor staves(ITEM_CLASS_WEAPON, ITEM_SUBCLASS_WEAPON_STAFF);
-        ai->InventoryIterateItems(&staves, IterateItemsMask::ITERATE_ITEMS_IN_BAGS);
-        for (Item* staff : staves.GetResult())
-            RESET_AI_VALUE2(ItemUsage, "item usage", ItemQualifier(staff).GetQualifier());
-    }
-    else
+    if (!compareCasterHands)
     {
         // Leave an existing poor weapon or shield equipped until a replacement succeeds.
         if (oldMainhand && oldMainhand->GetProto()->Quality >= ITEM_QUALITY_NORMAL)
@@ -398,11 +403,20 @@ bool EquipUpgradesAction::Execute(Event& event)
 
     std::list<Item*> items;
 
-    FindItemUsageVisitor visitor(bot, ItemUsage::ITEM_USAGE_EQUIP);
+    // Refresh decisions that depend on two slots, including previously rejected items.
+    FindAllItemVisitor visitor;
     ai->InventoryIterateItems(&visitor, IterateItemsMask::ITERATE_ITEMS_IN_BAGS);
-    visitor.SetUsage(ItemUsage::ITEM_USAGE_BAD_EQUIP);
-    ai->InventoryIterateItems(&visitor, IterateItemsMask::ITERATE_ITEMS_IN_BAGS);
-    items = visitor.GetResult();
+    for (Item* item : visitor.GetResult())
+    {
+        const ItemPrototype* proto = item->GetProto();
+        const auto qualifier = ItemQualifier(item).GetQualifier();
+        if (proto->InventoryType == INVTYPE_FINGER || proto->InventoryType == INVTYPE_TRINKET ||
+            (compareCasterHands && proto->Class == ITEM_CLASS_WEAPON && proto->SubClass == ITEM_SUBCLASS_WEAPON_STAFF))
+            RESET_AI_VALUE2(ItemUsage, "item usage", qualifier);
+        const ItemUsage usage = AI_VALUE2_LAZY(ItemUsage, "item usage", qualifier);
+        if (usage == ItemUsage::ITEM_USAGE_EQUIP || usage == ItemUsage::ITEM_USAGE_BAD_EQUIP)
+            items.push_back(item);
+    }
 
     bool didEquip = false;
 
@@ -430,7 +444,9 @@ bool EquipUpgradesAction::Execute(Event& event)
         const auto qualifier = ItemQualifier(item).GetQualifier();
         const bool casterHandItem = compareCasterHands &&
             (proto->Class == ITEM_CLASS_WEAPON || proto->InventoryType == INVTYPE_HOLDABLE || proto->InventoryType == INVTYPE_SHIELD);
-        if (casterHandItem)
+        // An earlier upgrade in this pass may have changed the weaker slot.
+        const bool recheck = casterHandItem || proto->InventoryType == INVTYPE_FINGER || proto->InventoryType == INVTYPE_TRINKET;
+        if (recheck)
             RESET_AI_VALUE2(ItemUsage, "item usage", qualifier);
         ItemUsage usage = AI_VALUE2(ItemUsage, "item usage", qualifier);
         if (usage == ItemUsage::ITEM_USAGE_EQUIP || usage == ItemUsage::ITEM_USAGE_BAD_EQUIP)
@@ -439,7 +455,7 @@ bool EquipUpgradesAction::Execute(Event& event)
             ai->TellDebug(ai->GetMaster(), "Equipping: " + chat->formatItem(item) + " - " + ItemUsageValue::ReasonForNeed(usage, item, 1, bot), "debug equip");
 
             EquipItem(ai, GetMaster(), item, item == oldMainhand || item == oldOffhand);
-            if (casterHandItem && !item->IsEquipped())
+            if (recheck && !item->IsEquipped())
                 continue;
             didEquip = true;
 

@@ -106,7 +106,8 @@ ItemUsage ItemUsageValue::Calculate()
     if (forceUsage == ForceItemUsage::FORCE_USAGE_EQUIP)
     {
         ItemUsage equip = QueryItemUsageForEquip(itemQualifier, bot);
-        if (equip == ItemUsage::ITEM_USAGE_KEEP && GetOffhandDisplacedByCasterStaff(bot, proto))
+        if (equip == ItemUsage::ITEM_USAGE_KEEP && (GetOffhandDisplacedByCasterStaff(bot, proto) ||
+            proto->InventoryType == INVTYPE_FINGER || proto->InventoryType == INVTYPE_TRINKET))
             return equip;
         if (equip == ItemUsage::ITEM_USAGE_EQUIP || equip == ItemUsage::ITEM_USAGE_BAD_EQUIP || equip == ItemUsage::ITEM_USAGE_BROKEN_EQUIP)
             return equip;
@@ -585,6 +586,39 @@ Item* ItemUsageValue::GetOffhandDisplacedByCasterStaff(Player* bot, const ItemPr
     return nullptr;
 }
 
+uint8 ItemUsageValue::PreferredRingOrTrinketSlot(Player* bot, const ItemPrototype* proto)
+{
+    const bool ring = proto->InventoryType == INVTYPE_FINGER;
+    if (!ring && proto->InventoryType != INVTYPE_TRINKET)
+        return NULL_SLOT;
+
+    const uint8 first = ring ? EQUIPMENT_SLOT_FINGER1 : EQUIPMENT_SLOT_TRINKET1;
+    const uint8 second = ring ? EQUIPMENT_SLOT_FINGER2 : EQUIPMENT_SLOT_TRINKET2;
+    Item* left = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, first);
+    Item* right = bot->GetItemByPos(INVENTORY_SLOT_BAG_0, second);
+    if (!left || !right)
+        return !left ? first : second;
+
+    AiObjectContext* context = bot->GetPlayerbotAI()->GetAiObjectContext();
+    const auto isProtected = [bot, context](const ItemPrototype* worn)
+    {
+        return MustEquipForQuest(worn, bot) ||
+            AI_VALUE2_EXISTS(ForceItemUsage, "force item usage", worn->ItemId, ForceItemUsage::FORCE_USAGE_NONE) == ForceItemUsage::FORCE_USAGE_EQUIP;
+    };
+    const bool protectLeft = isProtected(left->GetProto());
+    if (protectLeft != isProtected(right->GetProto()))
+        return protectLeft ? second : first;
+
+    // Match the upgrade comparison, including its tie breakers for zero-stat trinkets.
+    const uint32 leftWeight = sRandomItemMgr.ItemStatWeight(bot, left);
+    const uint32 rightWeight = sRandomItemMgr.ItemStatWeight(bot, right);
+    if (leftWeight != rightWeight)
+        return leftWeight < rightWeight ? first : second;
+    if (left->GetProto()->Quality != right->GetProto()->Quality)
+        return left->GetProto()->Quality < right->GetProto()->Quality ? first : second;
+    return left->GetProto()->ItemLevel <= right->GetProto()->ItemLevel ? first : second;
+}
+
 ItemUsage ItemUsageValue::QueryItemUsageForEquip(ItemQualifier& itemQualifier, Player* bot)
 {
     PlayerbotAI* ai = bot->GetPlayerbotAI();
@@ -614,16 +648,17 @@ ItemUsage ItemUsageValue::QueryItemUsageForEquip(ItemQualifier& itemQualifier, P
     // The core's non-direct check rejects two-handers whenever an offhand is
     // present. The direct check verifies that it can actually be put away.
     const bool checkOffhandSwap = displacedOffhand != nullptr;
+    const uint8 targetSlot = PreferredRingOrTrinketSlot(bot, itemProto);
 
     std::list<Item*> items = AI_VALUE2(std::list<Item*>, "inventory items", chat->formatItem(itemQualifier));
     InventoryResult result;
     if (!items.empty())
     {
-        result = bot->CanEquipItem(NULL_SLOT, dest, items.front(), true, checkOffhandSwap);
+        result = bot->CanEquipItem(targetSlot, dest, items.front(), true, checkOffhandSwap);
     }
     else
     {
-        result = RandomPlayerbotMgr::CanEquipUnseenItem(bot, NULL_SLOT, dest, itemProto->ItemId, checkOffhandSwap);
+        result = RandomPlayerbotMgr::CanEquipUnseenItem(bot, targetSlot, dest, itemProto->ItemId, checkOffhandSwap);
     }
 
     if (result != EQUIP_ERR_OK)
@@ -1187,7 +1222,8 @@ Item* ItemUsageValue::CurrentItemInSlot(ItemPrototype const* proto, Player* bot)
 {
     uint16 dest;
     Item* displacedOffhand = GetOffhandDisplacedByCasterStaff(bot, proto);
-    InventoryResult result = RandomPlayerbotMgr::CanEquipUnseenItem(bot, NULL_SLOT, dest, proto->ItemId, displacedOffhand != nullptr);
+    const uint8 targetSlot = PreferredRingOrTrinketSlot(bot, proto);
+    InventoryResult result = RandomPlayerbotMgr::CanEquipUnseenItem(bot, targetSlot, dest, proto->ItemId, displacedOffhand != nullptr);
 
     if (result != EQUIP_ERR_OK)
         return nullptr;
